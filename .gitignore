@@ -1,0 +1,18 @@
+# ===== Keil MDK 编译产物 =====
+Objects/
+Listings/
+RTE/
+DebugConfig/
+
+# ===== 调试器日志与配置 =====
+JLinkLog.txt
+JLinkSettings.ini
+
+# ===== Keil 用户级/会话设置（非源码）=====
+*.uvguix.*
+*.uvoptx
+*.scvd
+
+# ===== 临时/备份 =====
+*.bak
+*~
