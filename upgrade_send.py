@@ -11,6 +11,7 @@
 
 boot -> PC: 0x06=ACK  0x15=NACK
 """
+import argparse
 import serial
 import sys
 import time
@@ -42,6 +43,14 @@ def load_firmware_image(path):
     if len(fw) > APP_MAX:
         raise ImageFormatError(f"固件包超过 STM32 App 区上限 {APP_MAX} 字节")
     return fw, info
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="通过现有串口协议发送已打包的 STM32 固件")
+    parser.add_argument("--port", default=PORT, help="升级串口，例如 COM4")
+    parser.add_argument("--baud", default=BAUD, type=int, help="串口波特率")
+    parser.add_argument("--bin", dest="bin_path", default=BIN_PATH, help="完整固件包路径")
+    return parser.parse_args()
 
 
 def checksum(cmd, data):
@@ -83,11 +92,13 @@ def send_with_retry(ser, cmd, data, desc):
 
 
 def main():
+    args = parse_args()
+
     # 1) 读取完整固件包；版本和 CRC 只从包头获取，不再在发送脚本重复配置。
     try:
-        fw, info = load_firmware_image(BIN_PATH)
+        fw, info = load_firmware_image(args.bin_path)
     except FileNotFoundError:
-        print(f"找不到固件: {BIN_PATH}")
+        print(f"找不到固件: {args.bin_path}")
         print("请先生成 AC6 payload，再运行 package_stm32_firmware.py")
         sys.exit(1)
     except ImageFormatError as e:
@@ -96,7 +107,7 @@ def main():
 
     version = info["version"]
     total = info["total_size"]
-    print(f"固件: {BIN_PATH}")
+    print(f"固件: {args.bin_path}")
     print(f"目标ID: 0x{info['target_id']:08X}  version={version}")
     print(f"大小: {total} 字节 (payload {info['payload_size']} 字节)")
     print(f"payload CRC32: 0x{info['payload_crc32']:08X}")
@@ -111,13 +122,13 @@ def main():
 
     # 2) 开串口
     try:
-        ser = serial.Serial(PORT, BAUD, timeout=2)
+        ser = serial.Serial(args.port, args.baud, timeout=2)
     except Exception as e:
         print(f"打开串口失败: {e}")
         sys.exit(1)
     ser.reset_input_buffer()
     time.sleep(0.05)
-    print(f"串口 {PORT} @ {BAUD} 已打开\n")
+    print(f"串口 {args.port} @ {args.baud} 已打开\n")
 
     # 3) START 帧：总长(4字节小端) + 版本号(4字节小端)，boot 据此比较版本
     print("① 发送 START ...")
