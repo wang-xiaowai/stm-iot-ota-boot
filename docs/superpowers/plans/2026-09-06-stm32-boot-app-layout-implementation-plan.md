@@ -43,13 +43,13 @@
 2. 使用 Keil 命令行完整构建 Boot：
 
    ```powershell
-   & 'D:\dbh\embed_tools\keil\UV4\UV4.exe' -b 'D:\jieli_project\boot\project.uvprojx' -t 'Target 1' -o 'D:\jieli_project\boot\Objects\baseline-build.log'
+   & 'D:\dbh\embed_tools\keil\UV4\UV4.exe' -r 'D:\jieli_project\boot\project.uvprojx' -t 'Target 1' -o 'D:\jieli_project\boot\Objects\baseline-rebuild.log'
    ```
 
 3. 使用 Keil 命令行完整构建 App 的 `Target_AC6`：
 
    ```powershell
-   & 'D:\dbh\embed_tools\keil\UV4\UV4.exe' -b 'D:\jieli_project\bootloader_ac6_test\project.uvprojx' -t 'Target_AC6' -o 'D:\jieli_project\bootloader_ac6_test\Objects\baseline-build.log'
+   & 'D:\dbh\embed_tools\keil\UV4\UV4.exe' -r 'D:\jieli_project\bootloader_ac6_test\project.uvprojx' -t 'Target_AC6' -o 'D:\jieli_project\bootloader_ac6_test\Objects\baseline-rebuild.log'
    ```
 
 4. 检查两份构建日志的编译器、Program Size、0 error/0 warning；若出现 `CreateProcess failed`，该次构建无效，先修复工具链调用再继续。

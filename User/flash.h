@@ -2,6 +2,7 @@
 #define _FLASH_H_
 
 #include "stm32f10x.h"                  // Device header
+#include "ota_image.h"
 
 #define APP_ADDR 			0x08004000
 #define APP_ADDR_END	0x08010000			//64kbflash
@@ -10,9 +11,9 @@
 #define OTA_FLAG_ADDR_END 	0x08004000	
 #define OTA_FLAG_MAGIC  		0xA5A5A5A5
 
-//firmware(�̼�)����
-#define FW_MAGIC 			 0x4A4C4657
-#define FW_HEADER_SIZE 0x100
+/* 兼容现有代码名称；固件格式的唯一数值来源在 ota_image.h。 */
+#define FW_MAGIC       OTA_IMAGE_MAGIC
+#define FW_HEADER_SIZE OTA_IMAGE_HEADER_SIZE
 
 #define PAGE_SIZE	0x400
 

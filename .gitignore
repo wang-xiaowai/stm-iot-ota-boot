@@ -16,3 +16,7 @@ JLinkSettings.ini
 # ===== 临时/备份 =====
 *.bak
 *~
+
+# ===== Python 测试缓存 =====
+__pycache__/
+*.py[cod]
