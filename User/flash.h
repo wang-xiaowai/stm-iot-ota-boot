@@ -4,11 +4,19 @@
 #include "stm32f10x.h"                  // Device header
 #include "ota_image.h"
 
-#define APP_ADDR 			0x08004000
-#define APP_ADDR_END	0x08010000			//64kbflash
+#define BOOT_ADDR_END             0x08003800UL
+#define OTA_TRANSACTION_ADDR      0x08003800UL
+#define OTA_TRANSACTION_ADDR_END  0x08003C00UL
+#define OTA_REQUEST_ADDR          0x08003C00UL
+#define OTA_REQUEST_ADDR_END      0x08004000UL
+#define APP_HEADER_ADDR           0x08004000UL
+#define APP_VECTOR_ADDR           (APP_HEADER_ADDR + OTA_IMAGE_HEADER_SIZE)
+#define APP_ADDR_END              0x08010000UL
 
-#define OTA_FLAG_ADDR 			0x08003C00	
-#define OTA_FLAG_ADDR_END 	0x08004000	
+/* 兼容现有升级代码名称，后续状态机统一改用语义更明确的新名称。 */
+#define APP_ADDR          APP_HEADER_ADDR
+#define OTA_FLAG_ADDR     OTA_REQUEST_ADDR
+#define OTA_FLAG_ADDR_END OTA_REQUEST_ADDR_END
 #define OTA_FLAG_MAGIC  		0xA5A5A5A5
 
 /* 兼容现有代码名称；固件格式的唯一数值来源在 ota_image.h。 */

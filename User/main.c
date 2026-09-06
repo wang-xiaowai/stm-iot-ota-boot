@@ -8,14 +8,88 @@ static uint32_t total_len=0;
 static uint32_t write_add=0;
 static uint8_t  expected_seq=0;
 
+static uint16_t flash_read_le16(uint32_t address)
+{
+	const volatile uint8_t *p=(const volatile uint8_t *)address;
+	return (uint16_t)p[0] | ((uint16_t)p[1]<<8);
+}
+
+static uint32_t flash_read_le32(uint32_t address)
+{
+	const volatile uint8_t *p=(const volatile uint8_t *)address;
+	return (uint32_t)p[0] | ((uint32_t)p[1]<<8) |
+		((uint32_t)p[2]<<16) | ((uint32_t)p[3]<<24);
+}
+
+static uint8_t app_image_is_valid(void)
+{
+	uint32_t payload_size;
+	uint32_t payload_end;
+	uint32_t msp;
+	uint32_t reset;
+
+	if(flash_read_le32(APP_HEADER_ADDR+OTA_IMAGE_MAGIC_OFFSET)!=OTA_IMAGE_MAGIC)
+		return 0;
+	if(flash_read_le16(APP_HEADER_ADDR+OTA_IMAGE_HEADER_VERSION_OFFSET)!=OTA_IMAGE_HEADER_VERSION)
+		return 0;
+	if(flash_read_le16(APP_HEADER_ADDR+OTA_IMAGE_HEADER_SIZE_OFFSET)!=OTA_IMAGE_HEADER_SIZE)
+		return 0;
+	if(flash_read_le32(APP_HEADER_ADDR+OTA_IMAGE_TARGET_ID_OFFSET)!=OTA_IMAGE_TARGET_ID)
+		return 0;
+	if(flash_calc_crc(APP_HEADER_ADDR,OTA_IMAGE_HEADER_CRC32_OFFSET)!=
+		flash_read_le32(APP_HEADER_ADDR+OTA_IMAGE_HEADER_CRC32_OFFSET))
+		return 0;
+
+	payload_size=flash_read_le32(APP_HEADER_ADDR+OTA_IMAGE_PAYLOAD_SIZE_OFFSET);
+	if(payload_size<8 || payload_size>OTA_IMAGE_MAX_PAYLOAD_SIZE)
+		return 0;
+	payload_end=APP_VECTOR_ADDR+payload_size;
+	if(payload_end<APP_VECTOR_ADDR || payload_end>APP_ADDR_END)
+		return 0;
+	if(flash_calc_crc(APP_VECTOR_ADDR,payload_size)!=
+		flash_read_le32(APP_HEADER_ADDR+OTA_IMAGE_PAYLOAD_CRC32_OFFSET))
+		return 0;
+
+	msp=flash_read_le32(APP_VECTOR_ADDR);
+	if(msp<0x20000000UL || msp>0x20005000UL || (msp & 7U)!=0)
+		return 0;
+	reset=flash_read_le32(APP_VECTOR_ADDR+4U);
+	if((reset & 1U)==0)
+		return 0;
+	reset&=~1UL;
+	if(reset<APP_VECTOR_ADDR || reset>=payload_end)
+		return 0;
+
+	return 1;
+}
+
 void jump_to_app(void)
 {
-	uint32_t msp=*(volatile uint32_t*)(APP_ADDR+FW_HEADER_SIZE);
-	if((msp & 0x2ffe0000)!=0x20000000)			//Õ»¶¥²»ÔÚsram£¬appÃ»ÓĞ
+	uint32_t msp;
+	PFunc reset;
+	uint32_t i;
+
+	if(!app_image_is_valid())
 		return;
+	msp=flash_read_le32(APP_VECTOR_ADDR);
+	reset=(PFunc)flash_read_le32(APP_VECTOR_ADDR+4U);
+
+	/* å…ˆç§»é™¤ Boot é—ç•™ä¸­æ–­æºï¼Œé¿å…æ¢å¤ PRIMASK åè¿›å…¥é”™è¯¯çš„ä¸­æ–­å…¥å£ã€‚ */
+	USART_ITConfig(update_usart.usart,USART_IT_RXNE,DISABLE);
 	__disable_irq();
-	__set_MSP(msp);		//APP µÄÕ»¶¥
-	PFunc reset=(PFunc)*(volatile uint32_t*)(APP_ADDR+FW_HEADER_SIZE+4);//appµÄReset_Handler
+	SysTick->CTRL=0;
+	SysTick->LOAD=0;
+	SysTick->VAL=0;
+	for(i=0;i<8;i++)
+	{
+		NVIC->ICER[i]=0xFFFFFFFFUL;
+		NVIC->ICPR[i]=0xFFFFFFFFUL;
+	}
+	SCB->ICSR=SCB_ICSR_PENDSTCLR_Msk | SCB_ICSR_PENDSVCLR_Msk;
+	SCB->VTOR=APP_VECTOR_ADDR;
+	__set_MSP(msp);
+	/* Cortex-M å¤ä½é»˜è®¤ PRIMASK=0ï¼ŒApp å¯åŠ¨ä»£ç ä¹ŸæŒ‰è¿™ä¸ªå‰æè¿è¡Œã€‚ */
+	__enable_irq();
 	reset();
 }
 
@@ -23,15 +97,15 @@ void process_frame(void)
 {
     switch(usart_data.cmd)
     {																								 //[LEN_L][LEN_H]
-        case CMD_START:			//¿ªÊ¼Ö¡[AA][55][CMD_START][0x40][0x00][total_lenµÍ8Î»][´ÎµÍ8Î»][´Î¸ß8Î»][¸ß8Î»][version][CHK]
+        case CMD_START:			//å¼€å§‹å¸§[AA][55][CMD_START][0x40][0x00][total_lenä½8ä½][æ¬¡ä½8ä½][æ¬¡é«˜8ä½][é«˜8ä½][version][CHK]
 				{
 						expected_seq=0;
             total_len = (uint32_t)rxbuf[0] | (uint32_t)rxbuf[1]<<8 | (uint32_t)rxbuf[2]<<16 | (uint32_t)rxbuf[3]<<24;
 						uint32_t update_ver = (uint32_t)rxbuf[4] | (uint32_t)rxbuf[5]<<8 | (uint32_t)rxbuf[6]<<16 | (uint32_t)rxbuf[7]<<24;
             if(total_len==0 || total_len>(APP_ADDR_END-APP_ADDR)) { NACK(); break; }
-						uint32_t fw_magic=*(volatile uint32_t*)APP_ADDR;		//ÏÖÓĞµÄ¾É¹Ì¼ş£¬²»ÊÇÒªÉı¼¶µÄ¹Ì¼ş
-						uint32_t fw_version = *(volatile uint32_t*)(APP_ADDR+4);
-						if(fw_magic==FW_MAGIC && update_ver<=fw_version)		//ÏÖÓĞ¾É¹Ì¼şºÏ·¨ÇÒĞÂ°æ±¾²Å¸üĞÂ
+						uint32_t fw_magic=flash_read_le32(APP_HEADER_ADDR);		//ç°æœ‰çš„æ—§å›ºä»¶ï¼Œä¸æ˜¯è¦å‡çº§çš„å›ºä»¶
+						uint32_t fw_version=flash_read_le32(APP_HEADER_ADDR+OTA_IMAGE_FW_VERSION_OFFSET);
+						if(fw_magic==FW_MAGIC && update_ver<=fw_version)		//ç°æœ‰æ—§å›ºä»¶åˆæ³•ä¸”æ–°ç‰ˆæœ¬æ‰æ›´æ–°
 						{
 							NACK();
 							break;
@@ -41,24 +115,24 @@ void process_frame(void)
             ACK();
             break;
 				}
-        case CMD_DATA:			//Êı¾İÖ¡[AA][55][CMD_DATA][LEN_L][LEN_H][seq][data...][CHK],µÚÒ»Ö¡seqºó´ø¹Ì¼şÄ§Êı¸ú°æ±¾ºÅ
+        case CMD_DATA:			//æ•°æ®å¸§[AA][55][CMD_DATA][LEN_L][LEN_H][seq][data...][CHK],ç¬¬ä¸€å¸§seqåå¸¦å›ºä»¶é­”æ•°è·Ÿç‰ˆæœ¬å·
 				{
-						if(expected_seq==rxbuf[0])		//ĞòºÅÕıÈ·
+						if(expected_seq==rxbuf[0])		//åºå·æ­£ç¡®
 						{
 							flash_write_data(write_add, rxbuf+1, usart_data.lenth-1);
 							write_add += usart_data.lenth-1;
 							expected_seq++;
 							ACK();
-						}else if(expected_seq>rxbuf[0])			//ĞòºÅĞ¡ÁË£¬ÒÑ¾­ÊÕ¹ıÁË
+						}else if(expected_seq>rxbuf[0])			//åºå·å°äº†ï¼Œå·²ç»æ”¶è¿‡äº†
 						{
 							ACK();
-						}else			//ĞòºÅ´óÁË£¬¶ª°ü
+						}else			//åºå·å¤§äº†ï¼Œä¸¢åŒ…
 						{
 							NACK();
 						}
             break;
 				}																					//[LEN_L][LEN_H]
-        case CMD_END:			 //½áÊøÖ¡[AA][55][CMD_END][0x40][0x00][crcµÍ8Î»][´ÎµÍ8Î»][´Î¸ß8Î»][¸ß8Î»][CHK]
+        case CMD_END:			 //ç»“æŸå¸§[AA][55][CMD_END][0x40][0x00][crcä½8ä½][æ¬¡ä½8ä½][æ¬¡é«˜8ä½][é«˜8ä½][CHK]
 				{
 						uint32_t rx_crc=(uint32_t)rxbuf[0] | (uint32_t)rxbuf[1]<<8 | (uint32_t)rxbuf[2]<<16| (uint32_t)rxbuf[3]<<24;
             if(write_add == APP_ADDR + total_len && usart_data.lenth==4
@@ -79,16 +153,16 @@ int main()
 	usart_init(&update_usart);
 	usart_interrupt_init(&update_usart);
 	
-	if((*(volatile uint32_t*)OTA_FLAG_ADDR)==OTA_FLAG_MAGIC)		//Éı¼¶±êÖ¾Î»
+	if((*(volatile uint32_t*)OTA_FLAG_ADDR)==OTA_FLAG_MAGIC)		//å‡çº§æ ‡å¿—ä½
 	{
 		if(rx_flag)
 		{
 			rx_flag=0;
 			process_frame();
 		}
-	}else if((*(volatile uint32_t*)APP_ADDR)==FW_MAGIC)
+	}else if(app_image_is_valid())
 	{
-		jump_to_app();		// ÓĞÓĞĞ§ app ¾ÍÌø×ß£»ÎŞĞ§(MSP Ğ£Ñé²»¹ı)Ôò·µ»Ø£¬¼ÌĞøµÈÉı¼¶
+		jump_to_app();		// æœ‰æœ‰æ•ˆ app å°±è·³èµ°ï¼›æ— æ•ˆ(MSP æ ¡éªŒä¸è¿‡)åˆ™è¿”å›ï¼Œç»§ç»­ç­‰å‡çº§
 	}
 	while(1)
 	{
