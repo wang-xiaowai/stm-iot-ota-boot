@@ -679,6 +679,26 @@
               <FileType>1</FileType>
               <FilePath>.\User\flash.c</FilePath>
             </File>
+            <File>
+              <FileName>ota_image.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\User\ota_image.h</FilePath>
+            </File>
+            <File>
+              <FileName>ota_transport_protocol.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\User\ota_transport_protocol.h</FilePath>
+            </File>
+            <File>
+              <FileName>ota_transaction.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\User\ota_transaction.c</FilePath>
+            </File>
+            <File>
+              <FileName>ota_transaction.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\User\ota_transaction.h</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -705,5 +725,14 @@
     <components/>
     <files/>
   </RTE>
+
+  <LayerInfo>
+    <Layers>
+      <Layer>
+        <LayName>project</LayName>
+        <LayPrjMark>1</LayPrjMark>
+      </Layer>
+    </Layers>
+  </LayerInfo>
 
 </Project>
