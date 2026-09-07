@@ -9,13 +9,32 @@ volatile uint16_t rx_len=0;
 volatile uint8_t state=0;
 volatile uint8_t rx_check=0;
 
-//结构体封装																																						
+/*
+ * 两个名字代表两个“用途”，不是说现在已经用了两组物理串口：
+ * update_usart       是电脑直连的本地救援口；
+ * c3_transport_usart 是 Boot 主动拉取固件的 C3 通道。
+ *
+ * 第一轮测试两者都填 USART1，是为了继续使用现成的 USB 转串口 COM4。
+ * 将来 ESP32-C3 固件准备好后，只改 c3_transport_usart 为 USART2/PA2/PA3 即可。
+ */
 usart_t update_usart={.usart=USART1, .port=GPIOA, .tx_pin=GPIO_Pin_9, .rx_pin=GPIO_Pin_10, .baudrate=115200};
+usart_t c3_transport_usart={.usart=USART1, .port=GPIOA, .tx_pin=GPIO_Pin_9, .rx_pin=GPIO_Pin_10, .baudrate=115200};
 volatile data_format_t usart_data={0};
 void usart_init(usart_t* x_urt)
 {
-	RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA,ENABLE);
-	RCC_APB2PeriphClockCmd(RCC_APB2Periph_USART1,ENABLE);
+	uint32_t gpio_clock;
+
+	/* 当前板子只计划使用 GPIOA 上的 USART1/USART2，遇到其他配置就拒绝初始化。 */
+	if(x_urt==0 || x_urt->port!=GPIOA)
+		return;
+	gpio_clock=RCC_APB2Periph_GPIOA;
+	RCC_APB2PeriphClockCmd(gpio_clock,ENABLE);
+	if(x_urt->usart==USART1)
+		RCC_APB2PeriphClockCmd(RCC_APB2Periph_USART1,ENABLE);
+	else if(x_urt->usart==USART2)
+		RCC_APB1PeriphClockCmd(RCC_APB1Periph_USART2,ENABLE);
+	else
+		return;
 	GPIO_InitTypeDef gpio;
 	gpio.GPIO_Mode = GPIO_Mode_AF_PP;		//推挽输出，外设主动设置高低电平，驱动能力强
 	gpio.GPIO_Pin = x_urt->tx_pin;
@@ -42,8 +61,11 @@ void usart_init(usart_t* x_urt)
 void usart_interrupt_init(usart_t* x_urt)
 {
 	NVIC_InitTypeDef nvic_initstruct;
+	if(x_urt==0)
+		return;
 	if(x_urt->usart == USART1) nvic_initstruct.NVIC_IRQChannel = USART1_IRQn;
   else if(x_urt->usart == USART2) nvic_initstruct.NVIC_IRQChannel = USART2_IRQn;
+	else return;
 	nvic_initstruct.NVIC_IRQChannelCmd=ENABLE;
 	nvic_initstruct.NVIC_IRQChannelPreemptionPriority=0;
 	nvic_initstruct.NVIC_IRQChannelSubPriority=0;
@@ -52,47 +74,106 @@ void usart_interrupt_init(usart_t* x_urt)
 	USART_ITConfig(x_urt->usart,USART_IT_RXNE,ENABLE);			//配置接收中断
 }
 
-static void usart_send_char(usart_t* x_urt,uint8_t ch)
+void usart_receive_interrupt_enable(usart_t* x_urt,FunctionalState enabled)
+{
+	if(x_urt!=0)
+		USART_ITConfig(x_urt->usart,USART_IT_RXNE,enabled);
+}
+
+void usart_send_byte(usart_t* x_urt,uint8_t ch)
 {
 	while(!USART_GetFlagStatus(x_urt->usart,USART_FLAG_TXE));			//等发送寄存器空
 	USART_SendData(x_urt->usart,ch);
+}
+
+void usart_send_bytes(usart_t* x_urt,const uint8_t* data,uint16_t len)
+{
+	uint16_t i;
+	if(x_urt==0 || data==0)
+		return;
+	for(i=0U;i<len;i++)
+		usart_send_byte(x_urt,data[i]);
+	/* TC 表示最后一个停止位也已经发完，而不仅仅是发送寄存器空。 */
+	while(!USART_GetFlagStatus(x_urt->usart,USART_FLAG_TC));
 }
 
 void usart_send_string(usart_t* x_urt,const char* string)
 {
 	for(uint16_t i=0;string[i]!='\0';i++)
 	{
-		usart_send_char(x_urt,string[i]);
+		usart_send_byte(x_urt,string[i]);
 	}
 	while(!USART_GetFlagStatus(x_urt->usart,USART_FLAG_TC));			//等待发送完成
 }
 
+uint8_t usart_polling_timeout_init(void)
+{
+	/* LOAD 只有 24 位；正常 72MHz 系统时钟的 1ms 重装值为 71999。 */
+	uint32_t ticks=SystemCoreClock/1000U;
+	if(ticks==0U || ticks>SysTick_LOAD_RELOAD_Msk)
+		return 0U;
+	SysTick->LOAD=ticks-1U;
+	SysTick->VAL=0U;
+	/* 故意不设置 TICKINT：只轮询 COUNTFLAG，不进入 SysTick_Handler。 */
+	SysTick->CTRL=SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_ENABLE_Msk;
+	return 1U;
+}
+
+uint8_t usart_receive_byte_timeout(usart_t* x_urt,uint8_t* data,uint32_t timeout_ms)
+{
+	uint32_t elapsed_ms=0U;
+	if(x_urt==0 || data==0 || timeout_ms==0U)
+		return 0U;
+
+	while(elapsed_ms<timeout_ms)
+	{
+		if(USART_GetFlagStatus(x_urt->usart,USART_FLAG_RXNE)!=RESET)
+		{
+			*data=(uint8_t)USART_ReceiveData(x_urt->usart);
+			return 1U;
+		}
+		/* COUNTFLAG 每经过一个 SysTick 周期置 1，读取 CTRL 后自动清零。 */
+		if((SysTick->CTRL & SysTick_CTRL_COUNTFLAG_Msk)!=0U)
+			elapsed_ms++;
+	}
+	return 0U;
+}
+
+void usart_discard_received_bytes(usart_t* x_urt)
+{
+	if(x_urt==0)
+		return;
+	/* 发送新命令前清掉迟到的旧响应，避免把上一次应答错配给本次请求。 */
+	while(USART_GetFlagStatus(x_urt->usart,USART_FLAG_RXNE)!=RESET)
+		(void)USART_ReceiveData(x_urt->usart);
+}
+
 void ACK(void)
 {
-	usart_send_char(&update_usart,0x06);
+	usart_send_byte(&update_usart,0x06);
 	while(!USART_GetFlagStatus(update_usart.usart,USART_FLAG_TC));			//等待发送完成
 }
 
 void NACK(void)
 {
-	usart_send_char(&update_usart,0x15);
+	usart_send_byte(&update_usart,0x15);
 }
 #if(DEBUG)
 
 void usart_send_frame(usart_t* x_urt,uint8_t cmd,const uint8_t* data,uint16_t len)
 {
 	uint8_t check=cmd^(len & 0xff)^(len>>8);
-	usart_send_char(x_urt,0xAA);
-	usart_send_char(x_urt,0x55);
-	usart_send_char(x_urt,cmd);
-	usart_send_char(x_urt,(len & 0xff));
-	usart_send_char(x_urt,(len>>8));
+	usart_send_byte(x_urt,0xAA);
+	usart_send_byte(x_urt,0x55);
+	usart_send_byte(x_urt,cmd);
+	usart_send_byte(x_urt,(len & 0xff));
+	usart_send_byte(x_urt,(len>>8));
 	for(uint16_t i=0;i<len;i++)
 	{
 		check^=data[i];
-		usart_send_char(x_urt,data[i]);
+		usart_send_byte(x_urt,data[i]);
 	}
-	usart_send_char(x_urt,check);
+	usart_send_byte(x_urt,check);
 }
 
 #endif
