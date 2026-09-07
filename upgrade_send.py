@@ -20,7 +20,8 @@ from pathlib import Path
 
 from tools.package_stm32_firmware import ImageFormatError, parse_and_validate_package
 
-# ==================== 改这里 ====================
+# 下面是直接双击/不带参数运行时使用的默认值。
+# 更推荐在命令行传 --port 和 --bin，这样换串口、换固件时不需要改源代码。
 PORT     = "COM5"                                   # 串口号，设备管理器看 CH340
 BAUD     = 115200
 BIN_PATH = r"D:\jieli_project\boot\Objects\stm32_app_v3.bin"  # 已含 256 字节固件头
@@ -64,6 +65,7 @@ def checksum(cmd, data):
 
 
 def send_frame(ser, cmd, data):
+    """按照 Boot 约定，把命令、长度、数据和异或校验拼成一帧后发送。"""
     frame = bytearray([MAGIC1, MAGIC2, cmd,
                        len(data) & 0xFF, (len(data) >> 8) & 0xFF])
     frame += bytearray(data)
@@ -72,6 +74,7 @@ def send_frame(ser, cmd, data):
 
 
 def wait_ack(ser):
+    """等待 Boot 的单字节应答；None 表示在串口超时时间内没有收到数据。"""
     r = ser.read(1)
     if not r:
         return None      # 超时
@@ -120,7 +123,7 @@ def main():
         print("固件大小非法(0 或 >48KB)")
         sys.exit(1)
 
-    # 2) 开串口
+    # 2) 打开串口。只有固件包完成本地校验后才碰硬件，减少刷入错误文件的机会。
     try:
         ser = serial.Serial(args.port, args.baud, timeout=2)
     except Exception as e:
@@ -138,7 +141,8 @@ def main():
         sys.exit(1)
     print("  START OK\n")
 
-    # 4) 分块发送 DATA（每块 payload 首字节 = 块序号 seq，供 boot 去重）
+    # 4) 分块发送 DATA。
+    # 每帧 DATA 的第一个字节不是固件内容，而是块序号 seq；其后才是最多 256 字节固件数据。
     sent, n = 0, 0
     while sent < total:
         chunk = fw[sent:sent+CHUNK]

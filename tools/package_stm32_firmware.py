@@ -9,6 +9,7 @@ import struct
 from pathlib import Path
 
 
+# 这些常量必须与 User/ota_image.h 保持一致；修改格式时要同时修改两端并更新测试。
 FW_MAGIC = 0x4A4C4657
 HEADER_VERSION = 1
 HEADER_SIZE = 0x100
@@ -37,6 +38,9 @@ def crc32_iso_hdlc(data: bytes) -> int:
 
 
 def build_header(payload: bytes, version: int) -> bytes:
+    """根据 App 原始二进制和版本号，生成固定 256 字节的固件头。"""
+
+    # 先拒绝明显错误的输入，避免生成“格式正确但根本无法运行”的升级包。
     if not payload:
         raise ImageFormatError("payload 不能为空")
     if len(payload) > MAX_PAYLOAD_SIZE:
@@ -48,6 +52,7 @@ def build_header(payload: bytes, version: int) -> bytes:
 
     # 未使用区域保持擦除态 0xFF，便于以后只通过 header_version 扩展格式。
     header = bytearray(b"\xFF" * HEADER_SIZE)
+    # “<”表示小端；I 是 32 位无符号整数，H 是 16 位无符号整数。
     struct.pack_into("<I", header, MAGIC_OFFSET, FW_MAGIC)
     struct.pack_into("<H", header, HEADER_VERSION_OFFSET, HEADER_VERSION)
     struct.pack_into("<H", header, HEADER_SIZE_OFFSET, HEADER_SIZE)
@@ -65,10 +70,13 @@ def build_header(payload: bytes, version: int) -> bytes:
 
 
 def build_package(payload: bytes, version: int) -> bytes:
+    """最终文件就是“256 字节固件头 + AC6 生成的原始 App bin”。"""
     return build_header(payload, version) + payload
 
 
 def parse_and_validate_package(image: bytes) -> dict[str, int]:
+    """完整复查固件包；发送前调用它，可以尽早发现拿错文件或文件损坏。"""
+
     if len(image) < HEADER_SIZE:
         raise ImageFormatError("固件包短于 256 字节头")
 
@@ -94,10 +102,12 @@ def parse_and_validate_package(image: bytes) -> dict[str, int]:
     if len(image) != HEADER_SIZE + payload_size:
         raise ImageFormatError("文件长度与固件头不一致")
 
+    # 固件头 CRC 不包含最后存放 CRC 自身的 4 字节，避免循环依赖。
     calculated_header_crc = crc32_iso_hdlc(image[:HEADER_CRC32_OFFSET])
     if calculated_header_crc != header_crc32:
         raise ImageFormatError("固件头 CRC32 错误")
 
+    # payload CRC 只校验真正的 App 程序，不包括前面的固件头。
     payload = image[HEADER_SIZE:]
     calculated_payload_crc = crc32_iso_hdlc(payload)
     if calculated_payload_crc != payload_crc32:
