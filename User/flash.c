@@ -12,17 +12,18 @@ void flash_write_begin(void)
 	cur_page = 0xffffffff;
 }
 
-static void flash_erase_flag_page(uint32_t add)
+static uint8_t flash_erase_flag_page(uint32_t add)
 {
+	FLASH_Status status;
 	/* 这里只允许擦除 OTA 请求页，防止错误地址擦到 Boot 或 App。 */
 	if(add>=OTA_FLAG_ADDR_END || add<OTA_FLAG_ADDR)
-		return;
+		return 0U;
 
 	FLASH_Unlock();					// Flash 默认禁止写入，操作前先解锁
-	FLASH_Status status=FLASH_ErasePage(add);		// STM32 擦除的最小单位是整页
-	if(status!=FLASH_COMPLETE)
-		return;
+	FLASH_ClearFlag(FLASH_FLAG_EOP | FLASH_FLAG_PGERR | FLASH_FLAG_WRPRTERR);
+	status=FLASH_ErasePage(add);		// STM32 擦除的最小单位是整页
 	FLASH_Lock();						// 操作完成后重新上锁，降低误写风险
+	return status==FLASH_COMPLETE;
 }
 #if(0)
 static void flash_write_halfword(uint32_t add,uint16_t data)
@@ -37,13 +38,18 @@ static void flash_write_halfword(uint32_t add,uint16_t data)
 }
 #endif
 
-void flash_write_data(uint32_t add,const volatile uint8_t* data,uint32_t len)
+uint8_t flash_write_data(uint32_t add,const volatile uint8_t* data,uint32_t len)
 {
+	uint32_t start_add=add;
+	uint32_t i=0U;
+	FLASH_Status status;
+
 	/* 所有升级数据都必须落在单一 App 区，Boot 和两个状态页绝不能被覆盖。 */
-	if(add+len>APP_ADDR_END || add<APP_ADDR)
-		return;
+	if(data==0 || len==0U || add<APP_ADDR || add>=APP_ADDR_END
+		|| len>APP_ADDR_END-add || (add & 1U)!=0U)
+		return 0U;
 	FLASH_Unlock();
-	uint32_t i=0;
+	FLASH_ClearFlag(FLASH_FLAG_EOP | FLASH_FLAG_PGERR | FLASH_FLAG_WRPRTERR);
 	while(i<len)
 	{
 		/* 地址向下按 1KB 对齐，得到当前字节所在 Flash 页的起始地址。 */
@@ -51,23 +57,45 @@ void flash_write_data(uint32_t add,const volatile uint8_t* data,uint32_t len)
 		if(page != cur_page)
 		{
 			/* 第一次进入新页时擦一次；随后写入同页的其他数据块时不再擦。 */
-			FLASH_Status status=FLASH_ErasePage(page);{if(status!=FLASH_COMPLETE){FLASH_Lock();;return;}}
+			status=FLASH_ErasePage(page);
+			if(status!=FLASH_COMPLETE)
+			{
+				FLASH_Lock();
+				return 0U;
+			}
 			cur_page=page;
 		}
 		/* STM32F1 每次最少写半字（16 位），所以把两个 8 位数据拼成一个半字。 */
 		uint16_t half=data[i];
 		if(i+1<len)	half |= (uint16_t)data[i+1]<<8;
 		else half |= 0xff00;	// 最后一块若为奇数字节，高 8 位保持 Flash 擦除态 0xFF
-		FLASH_Status status=FLASH_ProgramHalfWord(add,half);{if(status!=FLASH_COMPLETE){FLASH_Lock();;return;}}
+		status=FLASH_ProgramHalfWord(add,half);
+		if(status!=FLASH_COMPLETE)
+		{
+			FLASH_Lock();
+			return 0U;
+		}
 		i+=2;
 		add+=2;
 	}
 	FLASH_Lock();						//上锁
+
+	/*
+	 * 库函数返回成功仍不够：供电波动或地址错误都可能造成实际数据不一致。
+	 * 每块最多 256 字节，立即逐字节回读的时间很短，却能在进入 VERIFYING 前
+	 * 尽早发现问题，并让上层停止提交有效状态。
+	 */
+	for(i=0U;i<len;i++)
+	{
+		if(*(const volatile uint8_t *)(start_add+i)!=data[i])
+			return 0U;
+	}
+	return 1U;
 }
 
-void flash_clear_flag(uint32_t add)
+uint8_t flash_clear_flag(uint32_t add)
 {
-	flash_erase_flag_page(add);
+	return flash_erase_flag_page(add);
 }
 
 uint32_t flash_calc_crc(uint32_t add,uint32_t len)

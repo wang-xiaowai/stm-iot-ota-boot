@@ -195,8 +195,11 @@ uint8_t ota_transport_begin(usart_t *port)
 	usart_init(port);
 	/* 同一个 USART1 暂时复用时，中断解析器会抢走字节，所以主动拉取前必须关闭它。 */
 	usart_receive_interrupt_enable(port,DISABLE);
+	/* 排空函数本身也需要毫秒超时，所以必须先启动 SysTick 再调用它。 */
+	if(!usart_polling_timeout_init())
+		return 0U;
 	usart_discard_received_bytes(port);
-	return usart_polling_timeout_init();
+	return 1U;
 }
 
 ota_transport_result_t ota_transport_get_info(usart_t *port,

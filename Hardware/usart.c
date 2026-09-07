@@ -141,11 +141,18 @@ uint8_t usart_receive_byte_timeout(usart_t* x_urt,uint8_t* data,uint32_t timeout
 
 void usart_discard_received_bytes(usart_t* x_urt)
 {
+	uint8_t discarded;
 	if(x_urt==0)
 		return;
-	/* 发送新命令前清掉迟到的旧响应，避免把上一次应答错配给本次请求。 */
-	while(USART_GetFlagStatus(x_urt->usart,USART_FLAG_RXNE)!=RESET)
-		(void)USART_ReceiveData(x_urt->usart);
+	/*
+	 * 发送新命令前清掉迟到的旧响应，避免把上一次应答错配给本次请求。
+	 * 不能只看一眼 RXNE：115200 波特率下相邻字节之间仍有短暂空隙，若此时退出，
+	 * 旧响应的后半段会在新命令发出后继续到达。这里一直丢弃，直到连续 20ms 无字节。
+	 */
+	while(usart_receive_byte_timeout(x_urt,&discarded,20U))
+	{
+		/* 只为排空串口，字节内容无需处理。 */
+	}
 }
 
 void ACK(void)

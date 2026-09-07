@@ -29,9 +29,10 @@
 
 #define PAGE_SIZE	0x400 /* STM32F103C8 中密度器件每个 Flash 页为 1KB */
 
-void flash_write_data(uint32_t add,const volatile uint8_t* data,uint32_t len);
+/* 写入并逐字节回读校验；成功返回 1，任何越界或 Flash 错误返回 0。 */
+uint8_t flash_write_data(uint32_t add,const volatile uint8_t* data,uint32_t len);
 void flash_write_begin(void);
-void flash_clear_flag(uint32_t add);
+uint8_t flash_clear_flag(uint32_t add);
 uint32_t flash_calc_crc(uint32_t add,uint32_t len);
 
 #endif
