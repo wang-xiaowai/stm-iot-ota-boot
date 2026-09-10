@@ -17,8 +17,12 @@ CRC16_INIT = 0xFFFF
 
 INFO_COMMAND = b"AT+STMOTAINFO?\r\n"
 READ_COMMAND_PREFIX = b"AT+STMOTAREAD="
+BEGIN_COMMAND_PREFIX = b"AT+STMOTABEGIN="
+WRITE_COMMAND_PREFIX = b"AT+STMOTAWRITE="
+COMMIT_COMMAND = b"AT+STMOTACOMMIT\r\n"
 INFO_RESPONSE_PREFIX = b"+STMOTAINFO:"
 DATA_RESPONSE_PREFIX = b"+STMOTADATA:"
+COMMIT_RESPONSE_PREFIX = b"+STMOTACOMMIT:"
 RESPONSE_SUFFIX = b"\r\nOK\r\n"
 
 
@@ -100,13 +104,15 @@ def build_info_response(info: FirmwareInfo) -> bytes:
     return line.encode("ascii") + b"OK\r\n"
 
 
-def parse_info_response(response: bytes) -> FirmwareInfo:
-    """解析完整 INFO 响应，不接受多余前缀或结尾垃圾数据。"""
+def parse_info_response(response: bytes) -> FirmwareInfo | None:
+    """解析完整 INFO 响应；单字段0表示C3正常但没有有效固件。"""
 
     if not response.startswith(INFO_RESPONSE_PREFIX) or not response.endswith(b"\r\nOK\r\n"):
         raise ProtocolError("INFO 响应外层格式错误")
 
     fields_bytes = response[len(INFO_RESPONSE_PREFIX) : -len(b"\r\nOK\r\n")]
+    if fields_bytes == b"0":
+        return None
     try:
         fields = fields_bytes.decode("ascii").split(",")
         if len(fields) != 6:
@@ -124,6 +130,48 @@ def parse_info_response(response: bytes) -> FirmwareInfo:
 
     validate_firmware_info(info)
     return info
+
+
+def build_begin_command(total_size: int) -> bytes:
+    """生成清空C3缓存并开始新上传事务的命令。"""
+
+    if total_size < 264 or total_size > MAX_IMAGE_SIZE:
+        raise ProtocolError("上传固件总长度越界")
+    return BEGIN_COMMAND_PREFIX + str(total_size).encode("ascii") + b"\r\n"
+
+
+def build_write_command(offset: int, payload: bytes) -> bytes:
+    """生成单个上传块的命令；CRC16用0x前缀十六进制传输。"""
+
+    _validate_uint32(offset, "offset")
+    if not payload or len(payload) > MAX_CHUNK_SIZE:
+        raise ProtocolError("上传块长度必须位于1~256")
+    if offset >= MAX_IMAGE_SIZE or len(payload) > MAX_IMAGE_SIZE - offset:
+        raise ProtocolError("上传块越过固件缓存范围")
+    crc = crc16_ccitt_false(payload)
+    return f"AT+STMOTAWRITE={offset},{len(payload)},0x{crc:04X}\r\n".encode("ascii")
+
+
+def parse_commit_response(response: bytes) -> tuple[int, int, int]:
+    """解析COMMIT成功摘要：(firmware_version,total_size,payload_crc32)。"""
+
+    if not response.startswith(COMMIT_RESPONSE_PREFIX) or not response.endswith(RESPONSE_SUFFIX):
+        raise ProtocolError("COMMIT 响应外层格式错误")
+    fields_bytes = response[len(COMMIT_RESPONSE_PREFIX) : -len(RESPONSE_SUFFIX)]
+    try:
+        fields = fields_bytes.decode("ascii").split(",")
+        if len(fields) != 3:
+            raise ProtocolError("COMMIT 字段数量错误")
+        version = int(fields[0], 10)
+        total_size = int(fields[1], 10)
+        payload_crc32 = int(fields[2], 16)
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ProtocolError("COMMIT 字段不是合法数字") from exc
+    _validate_uint32(version, "firmware_version")
+    _validate_uint32(payload_crc32, "payload_crc32")
+    if total_size < 264 or total_size > MAX_IMAGE_SIZE:
+        raise ProtocolError("COMMIT 固件总长度越界")
+    return version, total_size, payload_crc32
 
 
 def validate_read_range(request: ReadRequest, total_size: int | None = None) -> None:
@@ -229,4 +277,3 @@ def parse_data_response(
         raise ProtocolError("DATA offset 与请求不一致")
 
     return DataResponse(request_id, offset, payload)
-

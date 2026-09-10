@@ -31,6 +31,29 @@ class StmOtaProtocolTests(unittest.TestCase):
         encoded = protocol.build_info_response(info)
         self.assertEqual(protocol.parse_info_response(encoded), info)
 
+    def test_no_image_info_response(self):
+        self.assertIsNone(protocol.parse_info_response(b"+STMOTAINFO:0\r\nOK\r\n"))
+
+    def test_upload_commands(self):
+        payload = b"123456789"
+        self.assertEqual(protocol.build_begin_command(264), b"AT+STMOTABEGIN=264\r\n")
+        self.assertEqual(
+            protocol.build_write_command(256, payload),
+            b"AT+STMOTAWRITE=256,9,0x29B1\r\n",
+        )
+
+    def test_rejects_upload_block_outside_cache(self):
+        with self.assertRaisesRegex(protocol.ProtocolError, "缓存范围"):
+            protocol.build_write_command(protocol.MAX_IMAGE_SIZE - 1, b"12")
+
+    def test_commit_response(self):
+        self.assertEqual(
+            protocol.parse_commit_response(
+                b"+STMOTACOMMIT:10,40824,542BA2C3\r\nOK\r\n"
+            ),
+            (10, 40824, 0x542BA2C3),
+        )
+
     def test_read_command_round_trip(self):
         command = protocol.build_read_command(request_id=9, offset=1024, length=256)
         self.assertEqual(
@@ -85,4 +108,3 @@ class StmOtaProtocolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
