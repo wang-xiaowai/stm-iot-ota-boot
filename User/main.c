@@ -8,6 +8,101 @@
 typedef void(*PFunc)(void);
 
 /*
+ * INFO-only 是一个临时、安全的真机诊断开关：
+ *   0：普通 Boot，按正式流程决定跳 App 或升级；
+ *   1：只向 Python/C3 查询一次 INFO，把结果留在全局变量中，然后原地停住。
+ *
+ * 诊断模式不会调用 ota_transaction_start()，也不会调用 flash_write_data()，
+ * 所以它不会擦除事务页、请求页或 App 区。正式生成 Boot 时必须保持为 0。
+ */
+#define BOOT_INFO_ONLY_TEST 0U
+#define BOOT_BLOCK_ONLY_TEST 0U
+#define BOOT_TRANSACTION_ONLY_TEST 0U
+#define BOOT_BLOCK_RETRY_TEST 0U
+#define BOOT_FLAG_CLEAR_TEST 0U
+
+/* 五种诊断模式只能选一个，避免测试流程互相覆盖。 */
+#if (BOOT_INFO_ONLY_TEST + BOOT_BLOCK_ONLY_TEST + BOOT_TRANSACTION_ONLY_TEST \
+	+ BOOT_BLOCK_RETRY_TEST + BOOT_FLAG_CLEAR_TEST) > 1U
+#error "Only one Boot diagnostic mode may be enabled"
+#endif
+
+#if BOOT_INFO_ONLY_TEST
+/*
+ * 这些变量特意声明为 volatile，防止编译器把它们优化掉。
+ * 查询结束后可使用 J-Link 直接观察，不需要在协议串口中插入调试文字。
+ */
+volatile uint32_t g_info_test_done=0U;
+volatile uint32_t g_info_test_result=0xFFFFFFFFUL;
+volatile uint32_t g_info_test_version=0U;
+volatile uint32_t g_info_test_total_size=0U;
+volatile uint32_t g_info_test_payload_crc32=0U;
+volatile uint32_t g_info_test_chunk_size=0U;
+#endif
+
+#if BOOT_BLOCK_ONLY_TEST
+/*
+ * 单块测试固定读取固件 offset=1024 的 256 字节，也就是正式升级最先处理的块。
+ * 数据只放在这个 RAM 数组里，J-Link 随后会把它导出与电脑上的固件逐字节比较。
+ */
+volatile uint32_t g_block_test_done=0U;
+volatile uint32_t g_block_test_info_result=0xFFFFFFFFUL;
+volatile uint32_t g_block_test_read_result=0xFFFFFFFFUL;
+volatile uint32_t g_block_test_request_id=0U;
+volatile uint32_t g_block_test_offset=PAGE_SIZE;
+volatile uint32_t g_block_test_length=STMOTA_DEFAULT_CHUNK_SIZE;
+volatile uint8_t g_block_test_data[STMOTA_DEFAULT_CHUNK_SIZE];
+#endif
+
+#if BOOT_TRANSACTION_ONLY_TEST
+/*
+ * 事务页测试只操作 0x08003800~0x08003BFF，不会擦写 App。
+ * g_transaction_test_continue 初始为 0：写完 WRITING 后停住，等待 J-Link 检查。
+ * J-Link 把它改成 1 后，程序才清除事务页并报告清除结果。
+ */
+volatile uint32_t g_transaction_test_done=0U;
+volatile uint32_t g_transaction_test_start_result=0U;
+volatile uint32_t g_transaction_test_load_result=0U;
+volatile uint32_t g_transaction_test_state=0U;
+volatile uint32_t g_transaction_test_sequence=0xFFFFFFFFUL;
+volatile uint32_t g_transaction_test_version=0U;
+volatile uint32_t g_transaction_test_total_size=0U;
+volatile uint32_t g_transaction_test_payload_crc32=0U;
+volatile uint32_t g_transaction_test_continue=0U;
+volatile uint32_t g_transaction_test_cleanup_done=0U;
+volatile uint32_t g_transaction_test_clear_result=0U;
+#endif
+
+#if BOOT_BLOCK_RETRY_TEST
+/*
+ * CRC 重试测试仍然只把一个 256 字节块放进 RAM，不写 App。
+ * first_result 保存第一次故意失败的原因，final_result 保存最终结果。
+ */
+volatile uint32_t g_block_retry_test_done=0U;
+volatile uint32_t g_block_retry_test_info_result=0xFFFFFFFFUL;
+volatile uint32_t g_block_retry_test_first_result=0xFFFFFFFFUL;
+volatile uint32_t g_block_retry_test_final_result=0xFFFFFFFFUL;
+volatile uint32_t g_block_retry_test_attempts=0U;
+volatile uint32_t g_block_retry_test_request_id=0U;
+volatile uint32_t g_block_retry_test_offset=PAGE_SIZE;
+volatile uint32_t g_block_retry_test_length=STMOTA_DEFAULT_CHUNK_SIZE;
+volatile uint8_t g_block_retry_test_data[STMOTA_DEFAULT_CHUNK_SIZE];
+#endif
+
+#if BOOT_FLAG_CLEAR_TEST
+/*
+ * 请求标志擦除诊断只使用 5 个 32 位 RAM 变量：
+ * before/raw_status/result/after 分别记录擦除前、底层状态、布尔结果和擦除后数值；
+ * done 最后才置 1，避免 J-Link 在函数尚未执行完时读到一半的新、一半的旧数据。
+ */
+volatile uint32_t g_flag_clear_test_done=0U;
+volatile uint32_t g_flag_clear_test_before=0U;
+volatile uint32_t g_flag_clear_test_raw_status=0xFFFFFFFFUL;
+volatile uint32_t g_flag_clear_test_result=0U;
+volatile uint32_t g_flag_clear_test_after=0U;
+#endif
+
+/*
  * 下面 3 个变量只在一次升级过程中使用：
  * total_len   ：PC 将要发送的完整固件包长度（包含 256 字节固件头）。
  * write_add   ：下一批数据应写入 STM32 Flash 的地址。
@@ -146,9 +241,11 @@ void jump_to_app(void)
 static uint8_t c3_query_info_with_retry(ota_transport_info_t *info)
 {
 	uint8_t attempt;
+	ota_transport_result_t result;
 	for(attempt=0U;attempt<STMOTA_REQUEST_MAX_RETRY;attempt++)
 	{
-		if(ota_transport_get_info(&c3_transport_usart,info)==OTA_TRANSPORT_OK)
+		result=ota_transport_get_info(&c3_transport_usart,info);
+		if(result==OTA_TRANSPORT_OK)
 			return 1U;
 	}
 	return 0U;
@@ -222,13 +319,14 @@ static uint8_t c3_download_image(const ota_transport_info_t *info)
 	if(info->total_size>PAGE_SIZE)
 	{
 		if(!c3_download_range(PAGE_SIZE,info->total_size,chunk_size,
-			&request_id,block))
+			&request_id,block))			//从PAGE_SIZE写到total_size（第1页到最后一页）
 			return 0U;
 	}
 	first_page_end=(info->total_size<PAGE_SIZE) ? info->total_size : PAGE_SIZE;
-	return c3_download_range(0U,first_page_end,chunk_size,&request_id,block);
+	return c3_download_range(0U,first_page_end,chunk_size,&request_id,block);			//最后再写第0页
 }
 
+//程序写一半掉电，状态落在了WRITING(写app掉电)或VERIFYING(校验掉电)
 static uint8_t transaction_is_unfinished(const ota_transaction_info_t *transaction)
 {
 	return transaction!=0
@@ -242,18 +340,18 @@ static uint8_t transaction_is_unfinished(const ota_transaction_info_t *transacti
  */
 static uint8_t run_c3_upgrade(void)
 {
-	ota_transport_info_t info;
-	ota_transaction_info_t transaction;
+	ota_transport_info_t info;		//c3里面的缓存
+	ota_transaction_info_t transaction;		//app事务页的缓存
 	uint8_t has_transaction;
 	uint8_t unfinished;
-
+	//查询上次状态
 	has_transaction=ota_transaction_load_latest(&transaction);
 	unfinished=has_transaction && transaction_is_unfinished(&transaction);
-	if(!ota_transport_begin(&c3_transport_usart))
+	if(!ota_transport_begin(&c3_transport_usart))		//初始化清空串口
 		return 0U;
-	if(!c3_query_info_with_retry(&info))
+	if(!c3_query_info_with_retry(&info))		//查询c3缓存的固件信息
 		return 0U;
-
+	//上次升级未完成
 	if(unfinished)
 	{
 		/* 断电恢复只能继续同一份缓存，任何摘要不同都留在 Boot 等待人工救援。 */
@@ -265,7 +363,7 @@ static uint8_t run_c3_upgrade(void)
 		if(transaction.state==OTA_TRANSACTION_STATE_VERIFYING)
 		{
 			/* 上次可能只是在完整回读时复位；镜像已完整就不必重新擦写。 */
-			if(app_image_matches_info(&info))
+			if(app_image_matches_info(&info))			//比较当前app信息跟c3缓存的信息
 			{
 				if(!ota_transaction_append_state(OTA_TRANSACTION_STATE_VALID))
 					return 0U;
@@ -310,11 +408,212 @@ static uint8_t run_c3_upgrade(void)
 	return 1U;
 }
 
+#if BOOT_INFO_ONLY_TEST
+/*
+ * 本函数的数据流只有一条：
+ *   初始化 C3 串口 -> 查询一次 INFO -> 保存结果 -> 停在安全循环。
+ *
+ * 这里故意不做 3 次重试，目的是让第一次真机实验的数据流尽量简单：
+ * Python 收到一条命令，STM32 收到一条响应，方便我们逐项核对。
+ */
+static void run_info_only_test(void)
+{
+	ota_transport_info_t info;
+	ota_transport_result_t result=OTA_TRANSPORT_BAD_ARGUMENT;
+
+	info.firmware_version=0U;
+	info.total_size=0U;
+	info.payload_crc32=0U;
+	info.chunk_size=0U;
+	if(ota_transport_begin(&c3_transport_usart))
+		result=ota_transport_get_info(&c3_transport_usart,&info);
+
+	g_info_test_result=(uint32_t)result;
+	if(result==OTA_TRANSPORT_OK)
+	{
+		g_info_test_version=info.firmware_version;
+		g_info_test_total_size=info.total_size;
+		g_info_test_payload_crc32=info.payload_crc32;
+		g_info_test_chunk_size=info.chunk_size;
+	}
+	g_info_test_done=1U;
+	SysTick->CTRL=0U;
+	while(1)
+	{
+		/* 等待 J-Link 读取上面的全局变量；本测试不会继续进入升级状态机。 */
+	}
+}
+#endif
+
+#if BOOT_BLOCK_ONLY_TEST
+/*
+ * 单块测试数据流：
+ *   查询 INFO -> 请求 id=0/offset=1024/length=256 -> CRC16 校验 -> 保存到 RAM。
+ * ota_transport_read_block() 只有在响应头、请求参数、结尾和 CRC16 全部正确时
+ * 才返回 OTA_TRANSPORT_OK，因此 result=0 代表整条串口数据链已经通过。
+ */
+static void run_block_only_test(void)
+{
+	ota_transport_info_t info;
+	ota_transport_result_t info_result=OTA_TRANSPORT_BAD_ARGUMENT;
+	ota_transport_result_t read_result=OTA_TRANSPORT_BAD_ARGUMENT;
+
+	info.firmware_version=0U;
+	info.total_size=0U;
+	info.payload_crc32=0U;
+	info.chunk_size=0U;
+	if(ota_transport_begin(&c3_transport_usart))
+	{
+		info_result=ota_transport_get_info(&c3_transport_usart,&info);
+		if(info_result==OTA_TRANSPORT_OK
+			&& info.total_size>=PAGE_SIZE+STMOTA_DEFAULT_CHUNK_SIZE)
+		{
+			read_result=ota_transport_read_block(&c3_transport_usart,
+				g_block_test_request_id,g_block_test_offset,
+				(uint16_t)g_block_test_length,(uint8_t *)g_block_test_data);
+		}
+	}
+	g_block_test_info_result=(uint32_t)info_result;
+	g_block_test_read_result=(uint32_t)read_result;
+	g_block_test_done=1U;
+	SysTick->CTRL=0U;
+	while(1)
+	{
+		/* 只等待 J-Link 读取 RAM，绝不进入事务或 Flash 写入流程。 */
+	}
+}
+#endif
+
+#if BOOT_TRANSACTION_ONLY_TEST
+/*
+ * 这个诊断专门证明“先记录危险状态，再允许碰 App”的第一步可以可靠完成。
+ * 本函数没有调用 flash_write_data()，所以无论事务测试成功还是失败，v3 App
+ * 的包头、向量表和程序内容都保持不变。
+ */
+static void run_transaction_only_test(void)
+{
+	ota_transaction_info_t transaction;
+	uint8_t start_result;
+	uint8_t load_result;
+
+	start_result=ota_transaction_start(4U,40824U,0x542BA2C3UL);
+	load_result=ota_transaction_load_latest(&transaction);
+	g_transaction_test_start_result=start_result;
+	g_transaction_test_load_result=load_result;
+	if(load_result)
+	{
+		g_transaction_test_state=(uint32_t)transaction.state;
+		g_transaction_test_sequence=transaction.sequence;
+		g_transaction_test_version=transaction.firmware_version;
+		g_transaction_test_total_size=transaction.total_size;
+		g_transaction_test_payload_crc32=transaction.payload_crc32;
+	}
+	g_transaction_test_done=1U;
+
+	/* 第一次停点：等待 J-Link 核对 RAM 变量和 Flash 中的 32 字节原始记录。 */
+	while(g_transaction_test_continue==0U)
+	{
+		/* volatile 变量会在每次循环重新读取，所以 J-Link 写 1 后能够继续。 */
+	}
+
+	g_transaction_test_clear_result=ota_transaction_clear();
+	g_transaction_test_cleanup_done=1U;
+	while(1)
+	{
+		/* 第二次停点：等待 J-Link 确认事务页已经恢复为全 0xFF。 */
+	}
+}
+#endif
+
+#if BOOT_BLOCK_RETRY_TEST
+/*
+ * 使用和正式下载相同的最多 3 次策略，但不调用 c3_download_range()，因为后者
+ * 成功后会继续写 Flash。本诊断只关心“错误块被拒绝、同一请求随后能成功”。
+ */
+static void run_block_retry_test(void)
+{
+	ota_transport_info_t info;
+	ota_transport_result_t info_result=OTA_TRANSPORT_BAD_ARGUMENT;
+	ota_transport_result_t read_result=OTA_TRANSPORT_BAD_ARGUMENT;
+	uint8_t attempt;
+
+	info.firmware_version=0U;
+	info.total_size=0U;
+	info.payload_crc32=0U;
+	info.chunk_size=0U;
+	if(ota_transport_begin(&c3_transport_usart))
+	{
+		info_result=ota_transport_get_info(&c3_transport_usart,&info);
+		if(info_result==OTA_TRANSPORT_OK
+			&& info.total_size>=PAGE_SIZE+STMOTA_DEFAULT_CHUNK_SIZE)
+		{
+			for(attempt=0U;attempt<STMOTA_REQUEST_MAX_RETRY;attempt++)
+			{
+				read_result=ota_transport_read_block(&c3_transport_usart,
+					g_block_retry_test_request_id,g_block_retry_test_offset,
+					(uint16_t)g_block_retry_test_length,
+					(uint8_t *)g_block_retry_test_data);
+				g_block_retry_test_attempts=attempt+1U;
+				if(attempt==0U)
+					g_block_retry_test_first_result=(uint32_t)read_result;
+				if(read_result==OTA_TRANSPORT_OK)
+					break;
+			}
+		}
+	}
+	g_block_retry_test_info_result=(uint32_t)info_result;
+	g_block_retry_test_final_result=(uint32_t)read_result;
+	g_block_retry_test_done=1U;
+	SysTick->CTRL=0U;
+	while(1)
+	{
+		/* 等待 J-Link 读取重试次数、两次结果以及最终正确的 RAM 数据。 */
+	}
+}
+#endif
+
+#if BOOT_FLAG_CLEAR_TEST
+/*
+ * 这个测试不初始化 C3、不下载固件，也不调用 flash_write_data()。
+ * 唯一允许改变的 Flash 范围是请求页 0x08003C00~0x08003FFF。
+ */
+static void run_flag_clear_test(void)
+{
+	uint32_t raw_status=0xFFFFFFFFUL;
+
+	g_flag_clear_test_before=*(const volatile uint32_t *)OTA_REQUEST_ADDR;
+	g_flag_clear_test_result=(uint32_t)flash_clear_flag_with_status(
+		OTA_REQUEST_ADDR,&raw_status);
+	g_flag_clear_test_raw_status=raw_status;
+	g_flag_clear_test_after=*(const volatile uint32_t *)OTA_REQUEST_ADDR;
+	/* 前面所有结果均已保存后再置完成标志，J-Link 看到 1 才可以开始读取。 */
+	g_flag_clear_test_done=1U;
+
+	while(1)
+	{
+		/* 固定停在这里，防止随后进入正式升级或跳转 App，方便保留诊断现场。 */
+	}
+}
+#endif
+
+/* START 失败固定返回 NACK 加当前 App 版本，供 PC 输出明确的版本诊断。 */
+static void send_start_nack(uint32_t current_version)
+{
+	uint8_t response[5];
+
+	response[0]=0x15U;
+	response[1]=(uint8_t)(current_version & 0xFFU);
+	response[2]=(uint8_t)((current_version>>8) & 0xFFU);
+	response[3]=(uint8_t)((current_version>>16) & 0xFFU);
+	response[4]=(uint8_t)((current_version>>24) & 0xFFU);
+	usart_send_bytes(&update_usart,response,(uint16_t)sizeof(response));
+}
+
 void process_frame(void)
 {
 	/*
 	 * 升级协议分 3 步：START 告知总长 -> DATA 分块写入 -> END 做整包校验。
-	 * 每一帧处理完都会回复 ACK(0x06) 或 NACK(0x15)，发送端据此决定是否重发。
+	 * 每一帧处理完都会回复 ACK(0x06) 或 NACK(0x15)；START NACK 还会附带当前版本。
 	 */
     switch(usart_data.cmd)
     {																								 //[LEN_L][LEN_H]
@@ -326,9 +625,13 @@ void process_frame(void)
 					uint32_t fw_version;
 					ota_transaction_info_t rescue_transaction;
 					uint8_t rescue_is_recovery;
+					fw_magic=flash_read_le32(APP_HEADER_ADDR);
+					fw_version=(fw_magic==FW_MAGIC)
+						? flash_read_le32(APP_HEADER_ADDR+OTA_IMAGE_FW_VERSION_OFFSET)
+						: 0xFFFFFFFFUL;
 					if(usart_data.lenth!=8U)
 					{
-						NACK();
+						send_start_nack(fw_version);
 						break;
 					}
 					/* 新一轮升级从第 0 个数据块开始。 */
@@ -337,9 +640,11 @@ void process_frame(void)
 					update_ver = (uint32_t)rxbuf[4] | (uint32_t)rxbuf[5]<<8 | (uint32_t)rxbuf[6]<<16 | (uint32_t)rxbuf[7]<<24;
 					/* 固件包不能为空，也不能超过 0x08004000~0x08010000 的 App 区。 */
 					if(total_len<(OTA_IMAGE_HEADER_SIZE+8U)
-						|| total_len>(APP_ADDR_END-APP_ADDR)) { NACK(); break; }
-					fw_magic=flash_read_le32(APP_HEADER_ADDR);		//现有的旧固件，不是要升级的固件
-					fw_version=flash_read_le32(APP_HEADER_ADDR+OTA_IMAGE_FW_VERSION_OFFSET);
+						|| total_len>(APP_ADDR_END-APP_ADDR))
+					{
+						send_start_nack(fw_version);
+						break;
+					}
 					rescue_is_recovery=ota_transaction_load_latest(&rescue_transaction)
 						&& transaction_is_unfinished(&rescue_transaction);
 					/*
@@ -349,7 +654,7 @@ void process_frame(void)
 						if(!rescue_is_recovery && fw_magic==FW_MAGIC
 							&& update_ver<=fw_version)
 						{
-							NACK();
+							send_start_nack(fw_version);
 							break;
 						}
 					/*
@@ -358,7 +663,7 @@ void process_frame(void)
 					 */
 					if(!ota_transaction_start(update_ver,total_len,0U))
 					{
-						NACK();
+						send_start_nack(fw_version);
 						break;
 					}
             write_add = APP_ADDR;
@@ -431,10 +736,25 @@ int main()
 
 	/* USART1：PA9(TX)、PA10(RX)、115200；开始时先不打开旧帧接收中断。 */
 	usart_init(&update_usart);
+#if BOOT_INFO_ONLY_TEST
+	run_info_only_test();
+#endif
+#if BOOT_BLOCK_ONLY_TEST
+	run_block_only_test();
+#endif
+#if BOOT_TRANSACTION_ONLY_TEST
+	run_transaction_only_test();
+#endif
+#if BOOT_BLOCK_RETRY_TEST
+	run_block_retry_test();
+#endif
+#if BOOT_FLAG_CLEAR_TEST
+	run_flag_clear_test();
+#endif
 	unfinished=ota_transaction_load_latest(&transaction)
 		&& transaction_is_unfinished(&transaction);
 
-	/*
+	/* 
 	 * 有升级请求，或者上次已进入 WRITING/VERIFYING 后断电，都先尝试从 C3 恢复。
 	 * C3 查询失败不会擦除旧 App；若已是未完成事务，也绝不会绕过状态跳 App。
 	 */

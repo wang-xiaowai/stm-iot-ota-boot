@@ -4,8 +4,13 @@
 
 #define OTA_TRANSPORT_LINE_BUFFER_SIZE 96U
 #define OTA_TRANSPORT_COMMAND_BUFFER_SIZE 64U
+#define OTA_TRANSPORT_MAX_NOISE_LINES 8U
 
-/* 计算一块二进制数据的 CRC-16/CCITT-FALSE，与 Python 模拟 C3 完全一致。 */
+/*
+ * 计算一块二进制数据的 CRC-16/CCITT-FALSE，与 Python 模拟 C3 完全一致。
+ * CRC16 只负责保护“一次串口传输的小数据块。
+ * 如果不相等，只重传当前这个小块，不需要重新下载整个固件。
+ */
 static uint16_t transport_crc16(const uint8_t *data,uint16_t len)
 {
 	uint16_t crc=STMOTA_CRC16_INIT;
@@ -28,6 +33,7 @@ static uint16_t transport_crc16(const uint8_t *data,uint16_t len)
 }
 
 /*
+ * 解析esp回复命令
  * 从串口读取一行 ASCII 文本，行末必须是 CRLF。
  * 返回的 line 不包含 CRLF，并额外补 '\0'，方便后面的数字解析。
  */
@@ -66,6 +72,32 @@ static ota_transport_result_t transport_read_line(usart_t *port,
 	return OTA_TRANSPORT_BAD_FORMAT;
 }
 
+/*
+ * ESP-AT 的非静默串口会在正式响应前回显 AT 命令，并可能夹入空行和
+ * "busy p..."。这些是 ESP-AT 外层噪声，不属于 STMOTA 业务协议。
+ * 只允许跳过固定数量，避免线路持续收到垃圾时无限等待。
+ */
+static ota_transport_result_t transport_read_business_line(usart_t *port,
+	char *line,uint16_t capacity)
+{
+	uint8_t skipped;
+	ota_transport_result_t result;
+	for(skipped=0U;skipped<OTA_TRANSPORT_MAX_NOISE_LINES;skipped++)
+	{
+		result=transport_read_line(port,line,capacity);
+		if(result!=OTA_TRANSPORT_OK)
+			return result;
+		if(line[0]=='\0' || strncmp(line,"AT+",3U)==0
+			|| strcmp(line,"busy p...")==0)
+			continue;
+		return OTA_TRANSPORT_OK;
+	}
+	return OTA_TRANSPORT_BAD_FORMAT;
+}
+
+/*
+ * 它只检查数据后面是否确实跟着：\r\nOK\r\n
+ */
 static ota_transport_result_t transport_expect_bytes(usart_t *port,
 	const uint8_t *expected,uint16_t len)
 {
@@ -214,9 +246,9 @@ ota_transport_result_t ota_transport_get_info(usart_t *port,
 
 	if(port==0 || info==0)
 		return OTA_TRANSPORT_BAD_ARGUMENT;
-	usart_discard_received_bytes(port);
+	usart_discard_received_bytes(port);			//确保上一次esp已经应答完成
 	usart_send_string(port,STMOTA_INFO_COMMAND);
-	result=transport_read_line(port,line,sizeof(line));
+	result=transport_read_business_line(port,line,sizeof(line));	//跳过回显/busy后解析响应
 	if(result!=OTA_TRANSPORT_OK)
 		return result;
 	if(!transport_line_starts_with(line,STMOTA_INFO_RESPONSE_PREFIX,&cursor)
@@ -229,7 +261,7 @@ ota_transport_result_t ota_transport_get_info(usart_t *port,
 		return OTA_TRANSPORT_BAD_FORMAT;
 
 	/* INFO 后必须恰好再跟一行 OK，多余或缺失字符都不接受。 */
-	result=transport_read_line(port,line,sizeof(line));
+	result=transport_read_business_line(port,line,sizeof(line));
 	if(result!=OTA_TRANSPORT_OK)
 		return result;
 	if(strcmp(line,"OK")!=0)
@@ -237,7 +269,7 @@ ota_transport_result_t ota_transport_get_info(usart_t *port,
 	if(protocol_version!=STMOTA_PROTOCOL_VERSION
 		|| target_id!=STMOTA_TARGET_ID)
 		return OTA_TRANSPORT_MISMATCH;
-	if(info->total_size<(OTA_IMAGE_HEADER_SIZE+8U)
+	if(info->total_size<(OTA_IMAGE_HEADER_SIZE+8U)			//固件长度校验
 		|| info->total_size>STMOTA_MAX_IMAGE_SIZE
 		|| chunk_size==0U || chunk_size>STMOTA_MAX_CHUNK_SIZE)
 		return OTA_TRANSPORT_BAD_FORMAT;
@@ -272,7 +304,7 @@ ota_transport_result_t ota_transport_read_block(usart_t *port,
 
 	usart_discard_received_bytes(port);
 	usart_send_bytes(port,(const uint8_t *)command,command_len);
-	result=transport_read_line(port,line,sizeof(line));
+	result=transport_read_business_line(port,line,sizeof(line));
 	if(result!=OTA_TRANSPORT_OK)
 		return result;
 	if(!transport_line_starts_with(line,STMOTA_DATA_RESPONSE_PREFIX,&cursor)
@@ -281,10 +313,10 @@ ota_transport_result_t ota_transport_read_block(usart_t *port,
 		|| !transport_parse_u32(&cursor,10U,',',&response_length)
 		|| !transport_parse_u32(&cursor,16U,'\0',&response_crc))
 		return OTA_TRANSPORT_BAD_FORMAT;
-	if(response_id!=request_id || response_offset!=offset
+	if(response_id!=request_id || response_offset!=offset			//id，偏移，长度判断
 		|| response_length!=length)
 		return OTA_TRANSPORT_MISMATCH;
-	if(response_crc>0xFFFFU)
+	if(response_crc>0xFFFFU)				//crc校验
 		return OTA_TRANSPORT_BAD_FORMAT;
 
 	/* 从这里开始严格读取 length 个二进制字节，绝不在 payload 里搜索 CRLF 或 OK。 */
@@ -294,7 +326,7 @@ ota_transport_result_t ota_transport_read_block(usart_t *port,
 			return OTA_TRANSPORT_TIMEOUT;
 		buffer[i]=byte;
 	}
-	result=transport_expect_bytes(port,suffix,(uint16_t)(sizeof(suffix)-1U));
+	result=transport_expect_bytes(port,suffix,(uint16_t)(sizeof(suffix)-1U));			//两个crc对比判断
 	if(result!=OTA_TRANSPORT_OK)
 		return result;
 	if(transport_crc16(buffer,length)!=(uint16_t)response_crc)

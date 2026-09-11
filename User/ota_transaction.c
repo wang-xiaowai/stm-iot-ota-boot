@@ -51,6 +51,7 @@ static uint32_t record_crc32(const uint8_t *data,uint32_t len)
 	return crc^OTA_IMAGE_CRC32_XOR_OUT;
 }
 
+//OTA_TRANSACTION_STATE_OFFSET合理性，必须在1，2，3
 static uint8_t transaction_state_is_valid(uint16_t state)
 {
 	return state==(uint16_t)OTA_TRANSACTION_STATE_WRITING
@@ -67,7 +68,7 @@ static uint8_t transaction_record_decode(uint32_t address,ota_transaction_info_t
 	uint16_t raw_state;
 	uint32_t total_size;
 
-	if(flash_read_le32(address+OTA_TRANSACTION_COMMIT_OFFSET)
+	if(flash_read_le32(address+OTA_TRANSACTION_COMMIT_OFFSET)		//先验 commit（偏移 28）
 		!=OTA_TRANSACTION_COMMIT_MAGIC)
 		return 0U;
 	if(flash_read_le32(address+OTA_TRANSACTION_MAGIC_OFFSET)
@@ -80,14 +81,14 @@ static uint8_t transaction_record_decode(uint32_t address,ota_transaction_info_t
 		!=flash_read_le32(address+OTA_TRANSACTION_RECORD_CRC32_OFFSET))
 		return 0U;
 
-	raw_state=flash_read_le16(address+OTA_TRANSACTION_STATE_OFFSET);
-	if(!transaction_state_is_valid(raw_state))
+	raw_state=flash_read_le16(address+OTA_TRANSACTION_STATE_OFFSET);		//偏移6 (2B)，必须是 1/2/3 之一
+	if(!transaction_state_is_valid(raw_state))		//状态合法，w,v,value
 		return 0U;
 	total_size=flash_read_le32(address+OTA_TRANSACTION_TOTAL_SIZE_OFFSET);
-	if(total_size<(OTA_IMAGE_HEADER_SIZE+8U)
-		|| total_size>OTA_IMAGE_MAX_TOTAL_SIZE)
+	if(total_size<(OTA_IMAGE_HEADER_SIZE+8U)		//偏移16 (4B)，必须落在 [256+8, 0xC000] 区间
+		|| total_size>OTA_IMAGE_MAX_TOTAL_SIZE)		//0x4100
 		return 0U;
-
+	//把内容搬到 RAM 语义结构体
 	if(info!=0)
 	{
 		info->state=(ota_transaction_state_t)raw_state;
@@ -99,7 +100,8 @@ static uint8_t transaction_record_decode(uint32_t address,ota_transaction_info_t
 	return 1U;
 }
 
-uint8_t ota_transaction_load_latest(ota_transaction_info_t *info)
+//查询上次升级进行到哪个状态了
+uint8_t ota_transaction_load_latest(ota_transaction_info_t *info)	
 {
 	ota_transaction_info_t candidate;
 	ota_transaction_info_t latest;
@@ -113,12 +115,12 @@ uint8_t ota_transaction_load_latest(ota_transaction_info_t *info)
 	 * 不在遇到第一条坏记录时停止：坏记录可能只是一次撕裂写，后面的槽仍可能
 	 * 保存下一次启动后追加的有效记录。
 	 */
-	for(slot=0U;slot<OTA_TRANSACTION_SLOT_COUNT;slot++)
+	for(slot=0U;slot<OTA_TRANSACTION_SLOT_COUNT;slot++)		//逐个槽检查
 	{
 		uint32_t address=OTA_TRANSACTION_ADDR
 			+slot*OTA_TRANSACTION_RECORD_SIZE;
-		if(transaction_record_decode(address,&candidate)
-			&& (!found || candidate.sequence>latest.sequence))
+		if(transaction_record_decode(address,&candidate)		//这个槽的数据有没有commit（有效）
+			&& (!found || candidate.sequence>latest.sequence))	//找首个有效或者有效且状态更新的
 		{
 			latest=candidate;
 			found=1U;
@@ -142,6 +144,7 @@ static uint8_t transaction_slot_is_erased(uint32_t address)
 	return 1U;
 }
 
+/* 找到第一个没有被写入的槽 */
 static uint8_t transaction_find_erased_slot(uint32_t *address)
 {
 	uint32_t slot;
@@ -160,29 +163,30 @@ static uint8_t transaction_find_erased_slot(uint32_t *address)
 	return 0U;
 }
 
+//建立升级状态事务页
 static void transaction_build_record(uint8_t *record,
 	const ota_transaction_info_t *info)
 {
 	uint32_t offset;
 	for(offset=0U;offset<OTA_TRANSACTION_RECORD_SIZE;offset++)
 		record[offset]=0xFFU;
-
-	record_write_le32(record,OTA_TRANSACTION_MAGIC_OFFSET,
-		OTA_TRANSACTION_RECORD_MAGIC);
+//升级状态事务页，根据每个状态的偏移量，写入record数组
+	record_write_le32(record,OTA_TRANSACTION_MAGIC_OFFSET,	
+		OTA_TRANSACTION_RECORD_MAGIC);				//magic 0x4A4C5458
 	record_write_le16(record,OTA_TRANSACTION_SCHEMA_OFFSET,
-		OTA_TRANSACTION_RECORD_SCHEMA);
+		OTA_TRANSACTION_RECORD_SCHEMA);				//SCHEMA 1
 	record_write_le16(record,OTA_TRANSACTION_STATE_OFFSET,
-		(uint16_t)info->state);
-	record_write_le32(record,OTA_TRANSACTION_SEQUENCE_OFFSET,info->sequence);
+		(uint16_t)info->state);								//STATE  WRITING=1 / VERIFYING=2 / VALID=3
+	record_write_le32(record,OTA_TRANSACTION_SEQUENCE_OFFSET,info->sequence);	//SEQUENCE  每次追加状态 +1
 	record_write_le32(record,OTA_TRANSACTION_FW_VERSION_OFFSET,
-		info->firmware_version);
-	record_write_le32(record,OTA_TRANSACTION_TOTAL_SIZE_OFFSET,info->total_size);
+		info->firmware_version);							//FW_VERSION  固件版本
+	record_write_le32(record,OTA_TRANSACTION_TOTAL_SIZE_OFFSET,info->total_size); //TOTAL_SIZE 固件包总长
 	record_write_le32(record,OTA_TRANSACTION_PAYLOAD_CRC32_OFFSET,
-		info->payload_crc32);
+		info->payload_crc32);									//PAYLOAD_CRC32  固件 payload 的 CRC
 	record_write_le32(record,OTA_TRANSACTION_RECORD_CRC32_OFFSET,
-		record_crc32(record,OTA_TRANSACTION_RECORD_CRC32_OFFSET));
+		record_crc32(record,OTA_TRANSACTION_RECORD_CRC32_OFFSET));	//RECORD_CRC32  对偏移 0~23 这 24 字节算的 CRC
 	record_write_le32(record,OTA_TRANSACTION_COMMIT_OFFSET,
-		OTA_TRANSACTION_COMMIT_MAGIC);
+		OTA_TRANSACTION_COMMIT_MAGIC);				//COMMIT  0xA55A3CC3
 }
 
 static uint8_t transaction_program_halfword(uint32_t address,
@@ -198,7 +202,7 @@ static uint8_t transaction_append_record(const ota_transaction_info_t *info)
 	uint8_t record[OTA_TRANSACTION_RECORD_SIZE];
 	uint32_t address;
 	uint32_t offset;
-
+	//参数合法校验
 	if(info==0 || !transaction_state_is_valid((uint16_t)info->state)
 		|| info->total_size<(OTA_IMAGE_HEADER_SIZE+8U)
 		|| info->total_size>OTA_IMAGE_MAX_TOTAL_SIZE)
@@ -259,31 +263,32 @@ uint8_t ota_transaction_start(uint32_t firmware_version,
 	 * 先擦事务页，再提交 WRITING。调用者必须等本函数返回 1 后才碰 App，
 	 * 这正是“先落盘危险状态，再执行破坏性写入”的核心顺序。
 	 */
-	if(!ota_transaction_clear())
+	if(!ota_transaction_clear())		
 		return 0U;
 	info.state=OTA_TRANSACTION_STATE_WRITING;
 	info.sequence=0U;
 	info.firmware_version=firmware_version;
 	info.total_size=total_size;
 	info.payload_crc32=payload_crc32;
-	return transaction_append_record(&info);
+	return transaction_append_record(&info);		//写入flash
 }
 
 uint8_t ota_transaction_append_state(ota_transaction_state_t next_state)
 {
 	ota_transaction_info_t latest;
 	ota_transaction_info_t next;
-
+	// 1. 先读出当前最新记录
 	if(!ota_transaction_load_latest(&latest) || latest.sequence==0xFFFFFFFFUL)
 		return 0U;
 	/* 只接受相邻的单向状态转换，不能跳过 VERIFYING，也不能从 VALID 倒退。 */
+	// 2. 强制状态机只允许相邻单向转换
 	if((latest.state==OTA_TRANSACTION_STATE_WRITING
 		&& next_state!=OTA_TRANSACTION_STATE_VERIFYING)
 		|| (latest.state==OTA_TRANSACTION_STATE_VERIFYING
 		&& next_state!=OTA_TRANSACTION_STATE_VALID)
 		|| latest.state==OTA_TRANSACTION_STATE_VALID)
 		return 0U;
-
+	// 3. 复制最新记录，改 state，sequence+1，追加到新空槽
 	next=latest;
 	next.state=next_state;
 	next.sequence=latest.sequence+1U;

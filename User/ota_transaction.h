@@ -10,8 +10,8 @@
  * 只要最新有效状态是 WRITING 或 VERIFYING，Boot 就绝不能跳转 App。
  * 每条记录固定 32 字节并追加写入，不能把 Flash 地址强转成 C 结构体。
  */
-#define OTA_TRANSACTION_RECORD_SIZE              32U
-#define OTA_TRANSACTION_SLOT_COUNT                32U
+#define OTA_TRANSACTION_RECORD_SIZE              32U			//每个槽32字节
+#define OTA_TRANSACTION_SLOT_COUNT                32U			//32个槽
 
 #define OTA_TRANSACTION_RECORD_MAGIC      0x4A4C5458UL
 #define OTA_TRANSACTION_RECORD_SCHEMA             1U

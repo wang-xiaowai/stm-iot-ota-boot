@@ -25,15 +25,15 @@
 #define OTA_IMAGE_TARGET_ID             0x8A122940UL
 
 /* 每个 OFFSET 表示该字段距离 0x08004000 的字节数，所有多字节整数均为小端。 */
-#define OTA_IMAGE_MAGIC_OFFSET          0U
+#define OTA_IMAGE_MAGIC_OFFSET          0U		
 #define OTA_IMAGE_HEADER_VERSION_OFFSET 4U
 #define OTA_IMAGE_HEADER_SIZE_OFFSET    6U
 #define OTA_IMAGE_TARGET_ID_OFFSET      8U
 #define OTA_IMAGE_FW_VERSION_OFFSET     12U
 #define OTA_IMAGE_PAYLOAD_SIZE_OFFSET   16U
-#define OTA_IMAGE_PAYLOAD_CRC32_OFFSET  20U
-#define OTA_IMAGE_HEADER_CRC32_OFFSET   252U
-
+#define OTA_IMAGE_PAYLOAD_CRC32_OFFSET  20U			//整个 App 程序crc
+#define OTA_IMAGE_HEADER_CRC32_OFFSET   252U		//版本、长度、目标型号、payload CRC 等信息的crc（包头 CRC32）
+																								//uint32占四个字节，256-4	写在固件头的最末端
 /* CRC-32/ISO-HDLC 的反射多项式、初值与最终异或值。 */
 #define OTA_IMAGE_CRC32_POLY_REFLECTED  0xEDB88320UL
 #define OTA_IMAGE_CRC32_INIT            0xFFFFFFFFUL

@@ -30,7 +30,7 @@ extern volatile uint8_t rxbuf[RX_BUF_SIZE];
 extern volatile uint8_t rx_flag;
 /* 本地救援口：目前连接电脑 COM4，继续兼容旧的 AA 55 帧升级协议。 */
 extern usart_t update_usart;
-/* C3 传输口：第一轮验证也临时复用 USART1，以后只需改成 USART2/PA2/PA3。 */
+/* C3 传输口：板载连接 USART2，PA2(TX)->IO6，PA3(RX)<-IO7。 */
 extern usart_t c3_transport_usart;
 extern volatile data_format_t usart_data;
 

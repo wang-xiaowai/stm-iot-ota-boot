@@ -9,7 +9,7 @@
     LEN : 2字节小端，DATA 长度
     CHK : CMD 到最后一个 DATA 字节的逐字节异或
 
-boot -> PC: 0x06=ACK  0x15=NACK
+boot -> PC: 0x06=ACK；DATA/END 使用 0x15=NACK；START NACK 后跟当前版本 uint32
 """
 import argparse
 import serial
@@ -18,13 +18,18 @@ import time
 import binascii
 from pathlib import Path
 
-from tools.package_stm32_firmware import ImageFormatError, parse_and_validate_package
+from tools.package_stm32_firmware import (
+    ImageFormatError,
+    build_package,
+    parse_and_validate_package,
+)
 
 # 下面是直接双击/不带参数运行时使用的默认值。
 # 更推荐在命令行传 --port 和 --bin，这样换串口、换固件时不需要改源代码。
-PORT     = "COM5"                                   # 串口号，设备管理器看 CH340
+PORT     = "COM4"                                   # 串口号，设备管理器看 CH340
 BAUD     = 115200
-BIN_PATH = r"D:\jieli_project\boot\Objects\stm32_app_v3.bin"  # 已含 256 字节固件头
+BIN_PATH = r"D:\jieli_project\bootloader_ac6_test\Objects\app_payload.bin"
+VERSION  = 13                                        # 每次发布前由用户手动加 1
 CHUNK    = 256                                      # 块大小，和 boot 端一致
 # ================================================
 
@@ -33,13 +38,16 @@ CMD_START      = 0x01
 CMD_DATA       = 0x02
 CMD_END        = 0x03
 ACK, NACK      = 0x06, 0x15
+VERSION_UNAVAILABLE = 0xFFFFFFFF
+START_OK, START_VERSION_TOO_LOW, START_FAILED = range(3)
 MAX_RETRY      = 3        # 每帧最多重试次数（不含首次发送）
 APP_MAX        = 0xC000   # 48KB，和 boot 端 APP_ADDR_END-APP_ADDR 一致
 
 
-def load_firmware_image(path):
-    """读取并验证已经打包完成的固件，串口打开前就拒绝错误镜像。"""
-    fw = Path(path).read_bytes()
+def load_firmware_image(path, version=VERSION):
+    """读取 App payload，在内存中添加包头并验证，串口打开前拒绝错误镜像。"""
+    payload = Path(path).read_bytes()
+    fw = build_package(payload, version)
     info = parse_and_validate_package(fw)
     if len(fw) > APP_MAX:
         raise ImageFormatError(f"固件包超过 STM32 App 区上限 {APP_MAX} 字节")
@@ -47,10 +55,10 @@ def load_firmware_image(path):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="通过现有串口协议发送已打包的 STM32 固件")
+    parser = argparse.ArgumentParser(description="读取 App payload、现场打包并通过串口发送 STM32 固件")
     parser.add_argument("--port", default=PORT, help="升级串口，例如 COM4")
     parser.add_argument("--baud", default=BAUD, type=int, help="串口波特率")
-    parser.add_argument("--bin", dest="bin_path", default=BIN_PATH, help="完整固件包路径")
+    parser.add_argument("--bin", dest="bin_path", default=BIN_PATH, help="App payload bin 路径")
     return parser.parse_args()
 
 
@@ -94,15 +102,45 @@ def send_with_retry(ser, cmd, data, desc):
     return False
 
 
+def send_start_with_retry(ser, data, download_version):
+    """发送 START；收到 NACK 后读取 Boot 附带的当前 App 版本。"""
+    for attempt in range(MAX_RETRY + 1):
+        ser.reset_input_buffer()
+        send_frame(ser, CMD_START, data)
+        response = wait_ack(ser)
+        if response == ACK:
+            return START_OK
+        if response == NACK:
+            raw_version = ser.read(4)
+            if len(raw_version) == 4:
+                current_version = int.from_bytes(raw_version, "little")
+                if current_version == VERSION_UNAVAILABLE:
+                    print("  当前 App 固件版本：不可用")
+                else:
+                    print(f"  当前 App 固件版本：{current_version}")
+                print(f"  本次下发固件版本：{download_version}")
+                if current_version != VERSION_UNAVAILABLE and download_version <= current_version:
+                    print(f"  版本过低，无法升级，下发版本 {download_version}")
+                    return START_VERSION_TOO_LOW
+                reason = "NACK（非版本门槛错误）"
+            else:
+                reason = "NACK 后版本信息不完整"
+        else:
+            reason = "超时"
+        if attempt < MAX_RETRY:
+            print(f"  START {reason}，重试 {attempt + 1}/{MAX_RETRY} ...")
+    return START_FAILED
+
+
 def main():
     args = parse_args()
 
-    # 1) 读取完整固件包；版本和 CRC 只从包头获取，不再在发送脚本重复配置。
+    # 1) 读取 Keil 导出的 App payload，并使用脚本顶部 VERSION 现场生成完整 OTA 包。
     try:
-        fw, info = load_firmware_image(args.bin_path)
+        fw, info = load_firmware_image(args.bin_path, VERSION)
     except FileNotFoundError:
-        print(f"找不到固件: {args.bin_path}")
-        print("请先生成 AC6 payload，再运行 package_stm32_firmware.py")
+        print(f"找不到 App payload: {args.bin_path}")
+        print("请先在 Keil 中完整构建 Target_AC6")
         sys.exit(1)
     except ImageFormatError as e:
         print(f"固件包无效: {e}")
@@ -110,8 +148,9 @@ def main():
 
     version = info["version"]
     total = info["total_size"]
-    print(f"固件: {args.bin_path}")
+    print(f"App payload: {args.bin_path}")
     print(f"目标ID: 0x{info['target_id']:08X}  version={version}")
+    print(f"本次下发固件版本：{version}")
     print(f"大小: {total} 字节 (payload {info['payload_size']} 字节)")
     print(f"payload CRC32: 0x{info['payload_crc32']:08X}")
 
@@ -136,8 +175,13 @@ def main():
     # 3) START 帧：总长(4字节小端) + 版本号(4字节小端)，boot 据此比较版本
     print("① 发送 START ...")
     start_data = total.to_bytes(4, "little") + version.to_bytes(4, "little")
-    if not send_with_retry(ser, CMD_START, start_data, "START"):
+    start_result = send_start_with_retry(ser, start_data, version)
+    if start_result != START_OK:
+        if start_result == START_VERSION_TOO_LOW:
+            ser.close()
+            sys.exit(1)
         print("  START 失败，升级中止")
+        ser.close()
         sys.exit(1)
     print("  START OK\n")
 

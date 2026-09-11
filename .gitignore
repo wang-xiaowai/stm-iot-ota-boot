@@ -3,6 +3,7 @@ Objects/
 Listings/
 RTE/
 DebugConfig/
+keil_build.log
 
 # ===== 调试器日志与配置 =====
 JLinkLog.txt

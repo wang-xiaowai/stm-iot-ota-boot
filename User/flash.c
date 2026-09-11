@@ -12,9 +12,15 @@ void flash_write_begin(void)
 	cur_page = 0xffffffff;
 }
 
-static uint8_t flash_erase_flag_page(uint32_t add)
+static uint8_t flash_erase_flag_page(uint32_t add,uint32_t *raw_status)
 {
 	FLASH_Status status;
+	/*
+	 * 先写入一个“不曾调用底层擦除”的哨兵值。如果地址检查提前失败，
+	 * J-Link 看到 0xFFFFFFFF 就知道问题发生在边界检查，而不是 Flash 控制器。
+	 */
+	if(raw_status!=0)
+		*raw_status=0xFFFFFFFFUL;
 	/* 这里只允许擦除 OTA 请求页，防止错误地址擦到 Boot 或 App。 */
 	if(add>=OTA_FLAG_ADDR_END || add<OTA_FLAG_ADDR)
 		return 0U;
@@ -23,6 +29,9 @@ static uint8_t flash_erase_flag_page(uint32_t add)
 	FLASH_ClearFlag(FLASH_FLAG_EOP | FLASH_FLAG_PGERR | FLASH_FLAG_WRPRTERR);
 	status=FLASH_ErasePage(add);		// STM32 擦除的最小单位是整页
 	FLASH_Lock();						// 操作完成后重新上锁，降低误写风险
+	/* 保留未经压缩的库函数状态；布尔返回值仍供正常业务代码快速判断。 */
+	if(raw_status!=0)
+		*raw_status=(uint32_t)status;
 	return status==FLASH_COMPLETE;
 }
 #if(0)
@@ -95,7 +104,14 @@ uint8_t flash_write_data(uint32_t add,const volatile uint8_t* data,uint32_t len)
 
 uint8_t flash_clear_flag(uint32_t add)
 {
-	return flash_erase_flag_page(add);
+	/* 正常升级只关心成功或失败，因此不需要保存原始状态。 */
+	return flash_erase_flag_page(add,0);
+}
+
+uint8_t flash_clear_flag_with_status(uint32_t add,uint32_t *raw_status)
+{
+	/* 诊断入口复用同一个内部实现，避免出现“测试代码和生产代码不是同一路径”。 */
+	return flash_erase_flag_page(add,raw_status);
 }
 
 uint32_t flash_calc_crc(uint32_t add,uint32_t len)

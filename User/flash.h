@@ -33,6 +33,13 @@
 uint8_t flash_write_data(uint32_t add,const volatile uint8_t* data,uint32_t len);
 void flash_write_begin(void);
 uint8_t flash_clear_flag(uint32_t add);
+
+/*
+ * 诊断版接口：执行动作和 flash_clear_flag() 完全相同，但会额外返回
+ * STM32 标准外设库的原始 FLASH_Status，便于区分擦除完成、写保护和超时。
+ * 正常升级代码仍调用上面的简单接口，不需要了解这些底层状态。
+ */
+uint8_t flash_clear_flag_with_status(uint32_t add,uint32_t *raw_status);
 uint32_t flash_calc_crc(uint32_t add,uint32_t len);
 
 #endif

@@ -14,11 +14,11 @@ volatile uint8_t rx_check=0;
  * update_usart       是电脑直连的本地救援口；
  * c3_transport_usart 是 Boot 主动拉取固件的 C3 通道。
  *
- * 第一轮测试两者都填 USART1，是为了继续使用现成的 USB 转串口 COM4。
- * 将来 ESP32-C3 固件准备好后，只改 c3_transport_usart 为 USART2/PA2/PA3 即可。
+ * ESP32-C3 已按硬件原理图连接 USART2：PA2(TX)->ESP IO6(RX)，
+ * PA3(RX)<-ESP IO7(TX)。USART1 继续留给电脑 COM4 本地救援。
  */
 usart_t update_usart={.usart=USART1, .port=GPIOA, .tx_pin=GPIO_Pin_9, .rx_pin=GPIO_Pin_10, .baudrate=115200};
-usart_t c3_transport_usart={.usart=USART1, .port=GPIOA, .tx_pin=GPIO_Pin_9, .rx_pin=GPIO_Pin_10, .baudrate=115200};
+usart_t c3_transport_usart={.usart=USART2, .port=GPIOA, .tx_pin=GPIO_Pin_2, .rx_pin=GPIO_Pin_3, .baudrate=115200};
 volatile data_format_t usart_data={0};
 void usart_init(usart_t* x_urt)
 {

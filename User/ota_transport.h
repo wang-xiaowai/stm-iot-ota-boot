@@ -29,7 +29,7 @@ typedef enum
 
 /*
  * 切换到 Boot 主动查询模式：初始化串口、关闭旧救援帧中断，并准备毫秒超时。
- * 第一轮传入 c3_transport_usart；当前它仍映射到 USART1/COM4。
+ * 正式路径传入 c3_transport_usart，它映射到 USART2/PA2/PA3。
  */
 uint8_t ota_transport_begin(usart_t *port);
 
