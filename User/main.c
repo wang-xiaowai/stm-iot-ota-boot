@@ -20,6 +20,7 @@ typedef void(*PFunc)(void);
 #define BOOT_TRANSACTION_ONLY_TEST 0U
 #define BOOT_BLOCK_RETRY_TEST 0U
 #define BOOT_FLAG_CLEAR_TEST 0U
+#define BOOT_USART_BRIDGE_TEST 0U
 
 /*
  * OTA fault-injection points are compiled out of the production image.
@@ -119,6 +120,31 @@ volatile uint32_t g_flag_clear_test_before=0U;
 volatile uint32_t g_flag_clear_test_raw_status=0xFFFFFFFFUL;
 volatile uint32_t g_flag_clear_test_result=0U;
 volatile uint32_t g_flag_clear_test_after=0U;
+#endif
+
+#if BOOT_USART_BRIDGE_TEST
+/* Test-only transparent bridge: PC COM4/USART1 <-> ESP-AT/USART2. */
+static void run_usart_bridge_test(void)
+{
+	usart_init(&c3_transport_usart);
+	while(1)
+	{
+		if((update_usart.usart->SR & USART_FLAG_RXNE)!=0U)
+		{
+			while((c3_transport_usart.usart->SR & USART_FLAG_TXE)==0U)
+			{
+			}
+			c3_transport_usart.usart->DR=(uint8_t)update_usart.usart->DR;
+		}
+		if((c3_transport_usart.usart->SR & USART_FLAG_RXNE)!=0U)
+		{
+			while((update_usart.usart->SR & USART_FLAG_TXE)==0U)
+			{
+			}
+			update_usart.usart->DR=(uint8_t)c3_transport_usart.usart->DR;
+		}
+	}
+}
 #endif
 
 #if BOOT_OTA_FAILPOINT != BOOT_OTA_FAILPOINT_NONE
@@ -781,6 +807,9 @@ int main()
 
 	/* USART1：PA9(TX)、PA10(RX)、115200；开始时先不打开旧帧接收中断。 */
 	usart_init(&update_usart);
+#if BOOT_USART_BRIDGE_TEST
+	run_usart_bridge_test();
+#endif
 #if BOOT_INFO_ONLY_TEST
 	run_info_only_test();
 #endif
