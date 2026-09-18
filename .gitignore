@@ -4,6 +4,7 @@ Listings/
 RTE/
 DebugConfig/
 keil_build.log
+keil_*.log
 
 # ===== 调试器日志与配置 =====
 JLinkLog.txt
@@ -21,3 +22,6 @@ JLinkSettings.ini
 # ===== Python 测试缓存 =====
 __pycache__/
 *.py[cod]
+
+# ===== 本机真机测试产物 =====
+test-artifacts/
