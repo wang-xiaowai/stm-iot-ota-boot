@@ -21,6 +21,25 @@ typedef void(*PFunc)(void);
 #define BOOT_BLOCK_RETRY_TEST 0U
 #define BOOT_FLAG_CLEAR_TEST 0U
 
+/*
+ * OTA fault-injection points are compiled out of the production image.
+ * A diagnostic build may override BOOT_OTA_FAILPOINT from the compiler command
+ * line.  The marker lets J-Link prove that Flash state was committed before a
+ * reset or real power cut is applied.
+ */
+#define BOOT_OTA_FAILPOINT_NONE               0U
+#define BOOT_OTA_FAILPOINT_WRITING_COMMITTED  1U
+#define BOOT_OTA_FAILPOINT_MID_WRITE           2U
+#define BOOT_OTA_FAILPOINT_VERIFYING_COMMITTED 3U
+
+#ifndef BOOT_OTA_FAILPOINT
+#define BOOT_OTA_FAILPOINT BOOT_OTA_FAILPOINT_NONE
+#endif
+
+#if BOOT_OTA_FAILPOINT > BOOT_OTA_FAILPOINT_VERIFYING_COMMITTED
+#error "Invalid BOOT_OTA_FAILPOINT"
+#endif
+
 /* 五种诊断模式只能选一个，避免测试流程互相覆盖。 */
 #if (BOOT_INFO_ONLY_TEST + BOOT_BLOCK_ONLY_TEST + BOOT_TRANSACTION_ONLY_TEST \
 	+ BOOT_BLOCK_RETRY_TEST + BOOT_FLAG_CLEAR_TEST) > 1U
@@ -100,6 +119,25 @@ volatile uint32_t g_flag_clear_test_before=0U;
 volatile uint32_t g_flag_clear_test_raw_status=0xFFFFFFFFUL;
 volatile uint32_t g_flag_clear_test_result=0U;
 volatile uint32_t g_flag_clear_test_after=0U;
+#endif
+
+#if BOOT_OTA_FAILPOINT != BOOT_OTA_FAILPOINT_NONE
+volatile uint32_t g_ota_failpoint_marker=0U;
+
+static void ota_test_failpoint(uint32_t point)
+{
+	uint32_t marker;
+	if(BOOT_OTA_FAILPOINT!=point)
+		return;
+	marker=0x46500000UL | point;
+	g_ota_failpoint_marker=marker;
+	while(g_ota_failpoint_marker==marker)
+	{
+		/* Wait for J-Link observation followed by reset or power removal. */
+	}
+}
+#else
+#define ota_test_failpoint(point) ((void)(point))
 #endif
 
 /*
@@ -286,6 +324,11 @@ static uint8_t c3_download_range(uint32_t range_begin,uint32_t range_end,
 			return 0U;
 		offset+=length;
 		(*request_id)++;
+#if BOOT_OTA_FAILPOINT == BOOT_OTA_FAILPOINT_MID_WRITE
+		if(range_begin==PAGE_SIZE
+			&& offset>=PAGE_SIZE+(4U*STMOTA_DEFAULT_CHUNK_SIZE))
+			ota_test_failpoint(BOOT_OTA_FAILPOINT_MID_WRITE);
+#endif
 	}
 	return 1U;
 }
@@ -393,11 +436,13 @@ static uint8_t run_c3_upgrade(void)
 			info.payload_crc32))
 			return 0U;
 	}
+	ota_test_failpoint(BOOT_OTA_FAILPOINT_WRITING_COMMITTED);
 
 	if(!c3_download_image(&info))
 		return 0U;
 	if(!ota_transaction_append_state(OTA_TRANSACTION_STATE_VERIFYING))
 		return 0U;
+	ota_test_failpoint(BOOT_OTA_FAILPOINT_VERIFYING_COMMITTED);
 	if(!app_image_matches_info(&info))
 		return 0U;
 	if(!ota_transaction_append_state(OTA_TRANSACTION_STATE_VALID))
