@@ -1,4 +1,5 @@
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -34,6 +35,31 @@ class ScriptedSerial:
 
 
 class StmotaUploadTests(unittest.TestCase):
+    def test_loads_prepackaged_image_without_wrapping_again(self):
+        image = uploader.upgrade_send.build_package(b"valid payload", version=14)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "stm32-v14.bin"
+            path.write_bytes(image)
+            loaded, info, source = uploader.load_input_image(None, str(path))
+
+        self.assertEqual(loaded, image)
+        self.assertEqual(info["version"], 14)
+        self.assertIn("完整 OTA 包", source)
+
+    def test_raw_payload_still_uses_requested_version(self):
+        payload = b"raw app payload"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "app_payload.bin"
+            path.write_bytes(payload)
+            image, info, source = uploader.load_input_image(str(path), None, version=15)
+
+        self.assertEqual(
+            image,
+            uploader.upgrade_send.build_package(payload, version=15),
+        )
+        self.assertEqual(info["version"], 15)
+        self.assertIn("App payload", source)
+
     def test_text_command_ignores_echo_and_busy(self):
         ser = ScriptedSerial(
             [b"AT+STMOTAINFO?\r\r\nbusy p...\r\n+STMOTAINFO:0\r\n\r\nOK\r\n"]

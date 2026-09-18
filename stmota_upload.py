@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import time
+from pathlib import Path
 
 import serial
 
@@ -208,18 +209,37 @@ def read_back_image(at: AtTransport, total_size: int) -> bytes:
     return bytes(image)
 
 
+def load_input_image(
+    bin_path: str | None,
+    package_path: str | None,
+    version: int = upgrade_send.VERSION,
+) -> tuple[bytes, dict[str, int], str]:
+    """Load exactly one input kind and never wrap an existing OTA package twice."""
+
+    if package_path is not None:
+        image = Path(package_path).read_bytes()
+        info = upgrade_send.parse_and_validate_package(image)
+        return image, info, f"完整 OTA 包: {package_path}"
+
+    payload_path = BIN_PATH if bin_path is None else bin_path
+    image, info = upgrade_send.load_firmware_image(payload_path, version)
+    return image, info, f"App payload: {payload_path}"
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", default=PORT, help="ESP32-C3独立AT串口，默认COM4")
     parser.add_argument("--baud", default=BAUD, type=int)
-    parser.add_argument("--bin", dest="bin_path", default=BIN_PATH)
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--bin", dest="bin_path", help="原始 App payload bin")
+    inputs.add_argument("--package", dest="package_path", help="已带 256 字节头的完整 OTA 包")
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    image, info = upgrade_send.load_firmware_image(args.bin_path, upgrade_send.VERSION)
-    print(f"App payload: {args.bin_path}")
+    image, info, source = load_input_image(args.bin_path, args.package_path)
+    print(source)
     print(f"版本: {info['version']}，完整包: {info['total_size']} 字节")
     print(f"payload CRC32: 0x{info['payload_crc32']:08X}")
 
