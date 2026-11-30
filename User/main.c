@@ -406,21 +406,6 @@ static uint8_t transaction_is_unfinished(const ota_transaction_info_t *transacti
 }
 
 /*
- * 仅当事务状态为 VALID，且当前 App 完整性校验通过，
- * 同时版本、总长度和 payload CRC 均与事务一致时，才允许清理残留请求。
- */
-static uint8_t app_matches_valid_transaction(const ota_transaction_info_t *transaction)
-{
-	ota_transport_info_t transaction_image_info={0};
-	if(transaction==0 || transaction->state!=OTA_TRANSACTION_STATE_VALID)
-		return 0U;
-	transaction_image_info.firmware_version=transaction->firmware_version;
-	transaction_image_info.total_size=transaction->total_size;
-	transaction_image_info.payload_crc32=transaction->payload_crc32;
-	return app_image_matches_info(&transaction_image_info);
-}
-
-/*
  * 执行一次 C3 拉取升级。成功时 jump_to_app() 不会返回；返回 0 表示本轮失败，
  * 调用者必须保留事务记录并进入本地救援，绝不能因为失败而清除 WRITING。
  */
@@ -430,24 +415,26 @@ static uint8_t run_c3_upgrade(void)
 	ota_transaction_info_t transaction;		//app事务页的缓存
 	uint8_t has_transaction;
 	uint8_t unfinished;
-	uint8_t valid_transaction_matches_app;
+	uint8_t completed_transaction_has_valid_app;
 	uint8_t cache_info_available;
 	//查询上次状态
 	has_transaction=ota_transaction_load_latest(&transaction);
 	unfinished=has_transaction && transaction_is_unfinished(&transaction);
-	/* 内部会调用 app_image_is_valid()，并核对 App 与事务记录的固件摘要。 */
-	valid_transaction_matches_app=has_transaction
-		&& app_matches_valid_transaction(&transaction);
+	/* VALID 只说明事务已完成；能否启动由当前 App 自身的完整校验决定。 */
+	completed_transaction_has_valid_app=has_transaction
+		&& transaction.state==OTA_TRANSACTION_STATE_VALID
+		&& app_image_is_valid();
 	cache_info_available=ota_transport_begin(&c3_transport_usart)
 		&& c3_query_info_with_retry(&info);
 	/*
-	 * 无可用缓存时，只有上面确认过的有效 App 才能清请求并启动。
-	 * 缓存与当前 App 一致时，说明上次升级已完成，仅需收尾。
-	 * 缓存为新版本时，继续下面的正常升级流程，不能被历史 VALID 拦截。
+	 * 没有可用新版本时，已完成的事务可清请求并启动完整 App，无需匹配旧事务摘要。
+	 * 缓存为更高版本时，继续下面的升级流程，不能被历史 VALID 拦截。
+	 * WRITING/VERIFYING 不满足收尾条件，仍须严格匹配缓存摘要后恢复。
 	 */
-	if(!cache_info_available || (valid_transaction_matches_app && app_image_matches_info(&info)))
+	if(!cache_info_available || (completed_transaction_has_valid_app
+		&& info.firmware_version<=flash_read_le32(APP_HEADER_ADDR+OTA_IMAGE_FW_VERSION_OFFSET)))
 	{
-		if(!valid_transaction_matches_app)
+		if(!completed_transaction_has_valid_app)
 			return 0U;
 		if(!flash_clear_flag(OTA_REQUEST_ADDR))
 			return 0U;

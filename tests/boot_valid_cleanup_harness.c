@@ -79,6 +79,14 @@ uint32_t test_entry(uint32_t scenario)
         case 14: saved.state=OTA_TRANSACTION_STATE_VERIFYING; break;
         case 15: has_record=0U; cached.firmware_version=13U; break;
         case 16: saved.firmware_version=11U; info_ok=0U; break;
+        case 17: saved.payload_crc32=0U; info_ok=0U; break;
+        case 18: saved.payload_crc32=0U; cached.firmware_version=13U; break;
+        case 19: saved.state=OTA_TRANSACTION_STATE_WRITING; saved.payload_crc32=0U; break;
+        case 20: saved.state=OTA_TRANSACTION_STATE_VERIFYING; saved.payload_crc32=0U; break;
+        case 21: saved.state=OTA_TRANSACTION_STATE_WRITING; saved.firmware_version=11U; break;
+        case 22: saved.state=OTA_TRANSACTION_STATE_VERIFYING; saved.total_size++; break;
+        case 23: image_valid=0U; break;
+        case 24: saved.payload_crc32=0U; cached.payload_crc32++; cached.total_size++; break;
     }
     result=run_c3_upgrade();
     return result | (clear_calls<<8) | (jump_calls<<16) | (start_calls<<24);

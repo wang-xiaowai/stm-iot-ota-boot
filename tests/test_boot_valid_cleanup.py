@@ -40,7 +40,7 @@ class BootValidCleanupTests(unittest.TestCase):
         directory = Path(cls.temp.name)
         source = (ROOT / "User/main.c").read_text("utf-8")
         names = getattr(cls, "function_names", (
-            "transaction_is_unfinished", "app_matches_valid_transaction", "run_c3_upgrade"))
+            "transaction_is_unfinished", "run_c3_upgrade"))
         sources = {"User/main.c": source}
         functions = []
         for name in names:
@@ -99,18 +99,26 @@ class BootValidCleanupTests(unittest.TestCase):
             ("transport initialization failed", 2, 0x00010101),
             ("newer cache starts upgrade", 3, 0x01000000),
             ("no valid transaction", 4, 0),
-            ("transaction version mismatch", 5, 0),
-            ("transaction length mismatch", 6, 0),
-            ("transaction CRC mismatch", 7, 0),
+            ("completed transaction version differs", 5, 0x00010101),
+            ("completed transaction length differs", 6, 0x00010101),
+            ("completed transaction CRC differs", 7, 0x00010101),
             ("damaged App", 8, 0),
             ("WRITING without cache", 9, 0),
             ("VERIFYING without cache", 10, 0),
             ("request clear failed", 11, 0x00000100),
-            ("older cache remains rejected", 12, 0),
+            ("older cache boots current App", 12, 0x00010101),
             ("WRITING still downloads", 13, 0),
             ("VERIFYING still commits", 14, 0x00010101),
             ("first upgrade starts", 15, 0x01000000),
-            ("version mismatch without cache", 16, 0),
+            ("completed transaction version differs without cache", 16, 0x00010101),
+            ("rescue VALID has zero CRC and no cache", 17, 0x00010101),
+            ("rescue VALID has zero CRC and newer cache", 18, 0x01000000),
+            ("WRITING zero CRC still rejects mismatched cache", 19, 0),
+            ("VERIFYING zero CRC still rejects mismatched cache", 20, 0),
+            ("WRITING version mismatch stays in Boot", 21, 0),
+            ("VERIFYING length mismatch stays in Boot", 22, 0),
+            ("VALID cannot boot damaged App", 23, 0x01000000),
+            ("same version different cache does not overwrite App", 24, 0x00010101),
         ]
         for name, scenario, expected in cases:
             with self.subTest(name=name):
