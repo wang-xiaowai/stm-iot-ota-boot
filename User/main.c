@@ -403,16 +403,19 @@ static uint8_t transaction_is_unfinished(const ota_transaction_info_t *transacti
 			|| transaction->state==OTA_TRANSACTION_STATE_VERIFYING);
 }
 
-/* A VALID record permits cleanup only when the installed image still matches. */
+/*
+ * 仅当事务状态为 VALID，且当前 App 完整性校验通过，
+ * 同时版本、总长度和 payload CRC 均与事务一致时，才允许清理残留请求。
+ */
 static uint8_t app_matches_valid_transaction(const ota_transaction_info_t *transaction)
 {
-	ota_transport_info_t committed_info={0};
+	ota_transport_info_t transaction_image_info={0};
 	if(transaction==0 || transaction->state!=OTA_TRANSACTION_STATE_VALID)
 		return 0U;
-	committed_info.firmware_version=transaction->firmware_version;
-	committed_info.total_size=transaction->total_size;
-	committed_info.payload_crc32=transaction->payload_crc32;
-	return app_image_matches_info(&committed_info);
+	transaction_image_info.firmware_version=transaction->firmware_version;
+	transaction_image_info.total_size=transaction->total_size;
+	transaction_image_info.payload_crc32=transaction->payload_crc32;
+	return app_image_matches_info(&transaction_image_info);
 }
 
 /*
@@ -425,18 +428,24 @@ static uint8_t run_c3_upgrade(void)
 	ota_transaction_info_t transaction;		//app事务页的缓存
 	uint8_t has_transaction;
 	uint8_t unfinished;
-	uint8_t can_finish;
-	uint8_t info_ready;
+	uint8_t valid_transaction_matches_app;
+	uint8_t cache_info_available;
 	//查询上次状态
 	has_transaction=ota_transaction_load_latest(&transaction);
 	unfinished=has_transaction && transaction_is_unfinished(&transaction);
-	can_finish=has_transaction && app_matches_valid_transaction(&transaction);
-	info_ready=ota_transport_begin(&c3_transport_usart)
+	/* 内部会调用 app_image_is_valid()，并核对 App 与事务记录的固件摘要。 */
+	valid_transaction_matches_app=has_transaction
+		&& app_matches_valid_transaction(&transaction);
+	cache_info_available=ota_transport_begin(&c3_transport_usart)
 		&& c3_query_info_with_retry(&info);
-	/* A missing cache may finish a committed update; a newer cache must proceed. */
-	if(!info_ready || (can_finish && app_image_matches_info(&info)))
+	/*
+	 * 无可用缓存时，只有上面确认过的有效 App 才能清请求并启动。
+	 * 缓存与当前 App 一致时，说明上次升级已完成，仅需收尾。
+	 * 缓存为新版本时，继续下面的正常升级流程，不能被历史 VALID 拦截。
+	 */
+	if(!cache_info_available || (valid_transaction_matches_app && app_image_matches_info(&info)))
 	{
-		if(!can_finish)
+		if(!valid_transaction_matches_app)
 			return 0U;
 		if(!flash_clear_flag(OTA_REQUEST_ADDR))
 			return 0U;
