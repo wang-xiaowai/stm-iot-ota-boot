@@ -782,7 +782,8 @@ void process_frame(void)
 		/* START 的 DATA 长度固定为 8：4 字节总长度 + 4 字节版本号。 */
 		case CMD_START:			// [AA][55][CMD_START][0x08][0x00][total_len(4B)][version(4B)][CHK]
 				{
-					uint32_t update_ver;
+					uint32_t requested_firmware_version;
+					uint32_t requested_total_length;
 					uint32_t fw_magic;
 					uint32_t fw_version;
 					ota_transaction_info_t rescue_transaction;
@@ -796,14 +797,14 @@ void process_frame(void)
 						send_start_nack(fw_version);
 						break;
 					}
-					/* 新一轮升级从第 0 个数据块开始。 */
-					expected_seq=0;
-					last_written_block_length=0U;
-            total_len = (uint32_t)rxbuf[0] | (uint32_t)rxbuf[1]<<8 | (uint32_t)rxbuf[2]<<16 | (uint32_t)rxbuf[3]<<24;
-					update_ver = (uint32_t)rxbuf[4] | (uint32_t)rxbuf[5]<<8 | (uint32_t)rxbuf[6]<<16 | (uint32_t)rxbuf[7]<<24;
+					/* 先解析到临时变量，拒绝新请求时保留原会话及上一块重发记录。 */
+					requested_total_length=(uint32_t)rxbuf[0] | (uint32_t)rxbuf[1]<<8
+						| (uint32_t)rxbuf[2]<<16 | (uint32_t)rxbuf[3]<<24;
+					requested_firmware_version=(uint32_t)rxbuf[4] | (uint32_t)rxbuf[5]<<8
+						| (uint32_t)rxbuf[6]<<16 | (uint32_t)rxbuf[7]<<24;
 					/* 固件包不能为空，也不能超过 0x08004000~0x08010000 的 App 区。 */
-					if(total_len<(OTA_IMAGE_HEADER_SIZE+8U)
-						|| total_len>(APP_ADDR_END-APP_ADDR))
+					if(requested_total_length<(OTA_IMAGE_HEADER_SIZE+8U)
+						|| requested_total_length>(APP_ADDR_END-APP_ADDR))
 					{
 						send_start_nack(fw_version);
 						break;
@@ -815,7 +816,7 @@ void process_frame(void)
 					 * 重新发送同版本，否则新包头已经写入后会把唯一的救援通路堵死。
 					 */
 						if(!rescue_is_recovery && fw_magic==FW_MAGIC
-							&& update_ver<=fw_version)
+							&& requested_firmware_version<=fw_version)
 						{
 							send_start_nack(fw_version);
 							break;
@@ -824,15 +825,19 @@ void process_frame(void)
 					 * 旧救援协议的 START 没带 payload CRC，只能暂存 0；但 WRITING 仍必须
 					 * 在擦 App 前提交，从而保证救援升级中途断电时 Boot 不会跳残缺 App。
 					 */
-					if(!ota_transaction_start(update_ver,total_len,0U))
+					if(!ota_transaction_start(requested_firmware_version,requested_total_length,0U))
 					{
 						send_start_nack(fw_version);
 						break;
 					}
-            write_add = APP_ADDR;
-            flash_write_begin();
-            ACK();
-            break;
+					/* 校验通过且 WRITING 提交成功后，再一起切换到新会话。 */
+					total_len=requested_total_length;
+					write_add=APP_ADDR;
+					expected_seq=0U;
+					last_written_block_length=0U;
+					flash_write_begin();
+					ACK();
+					break;
 				}
 		/* 固件头已经是整包开头，所以第 0 个 DATA 块自然会先写入 magic、版本等字段。 */
 		case CMD_DATA: // [AA][55][CMD_DATA][LEN_L][LEN_H][seq][固件数据...][CHK]

@@ -36,3 +36,18 @@ class BootRescueDataTests(unittest.TestCase):
         for name, scenario, ack, nack, writes in cases:
             with self.subTest(name=name):
                 self.assertEqual(self.execute(scenario), ack | (nack<<8) | (writes<<16))
+
+    def test_start_updates_session_only_after_acceptance(self):
+        cases = [
+            ("START 帧长错误", 19, 1, 1, 1),
+            ("START 包长过小", 20, 1, 1, 1),
+            ("START 包长过大", 21, 1, 1, 1),
+            ("START 同版本", 22, 1, 1, 1),
+            ("START 低版本", 23, 1, 1, 1),
+            ("START 事务建立失败", 24, 1, 1, 1),
+            ("START 成功后统一提交会话", 25, 3, 0, 2),
+            ("拒绝 START 后继续旧会话", 26, 3, 1, 2),
+        ]
+        for name, scenario, ack, nack, writes in cases:
+            with self.subTest(name=name):
+                self.assertEqual(self.execute(scenario), ack | (nack<<8) | (writes<<16))

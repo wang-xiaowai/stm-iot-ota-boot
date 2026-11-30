@@ -7,16 +7,34 @@ volatile uint8_t rxbuf[RX_BUF_SIZE];
 volatile data_format_t usart_data;
 static uint32_t ack_calls, nack_calls, write_calls, jump_calls, state_error;
 static uint8_t fail_next_write;
+static uint8_t transaction_start_ok, check_session_during_transaction;
+static uint32_t installed_magic, installed_version, transaction_start_calls, flash_begin_calls;
+static uint32_t saved_total_length, saved_write_address;
+static uint8_t saved_expected_sequence;
+static uint16_t saved_last_block_length;
 /* PRODUCTION_GLOBALS */
 
 void ACK(void) { ack_calls++; }
 void NACK(void) { nack_calls++; }
 static void send_start_nack(uint32_t version) { NACK(); }
-static uint32_t flash_read_le32(uint32_t address) { return 0U; }
+static uint32_t flash_read_le32(uint32_t address)
+{
+    return address==APP_HEADER_ADDR ? installed_magic : installed_version;
+}
 uint8_t ota_transaction_load_latest(ota_transaction_info_t *out) { return 0U; }
-uint8_t ota_transaction_start(uint32_t version, uint32_t size, uint32_t crc) { return 1U; }
+uint8_t ota_transaction_start(uint32_t version, uint32_t size, uint32_t crc)
+{
+    transaction_start_calls++;
+    /* 建立事务时，新 START 仍不能提前修改当前会话。 */
+    if(check_session_during_transaction
+        && (total_len!=saved_total_length || write_add!=saved_write_address
+            || expected_seq!=saved_expected_sequence
+            || last_written_block_length!=saved_last_block_length))
+        state_error=1U;
+    return transaction_start_ok;
+}
 uint8_t ota_transaction_append_state(ota_transaction_state_t next) { return 1U; }
-void flash_write_begin(void) { }
+void flash_write_begin(void) { flash_begin_calls++; }
 uint8_t flash_write_data(uint32_t address, const volatile uint8_t *data, uint32_t length)
 {
     uint32_t index;
@@ -50,11 +68,43 @@ static void expect_progress(uint32_t bytes_written, uint8_t next_sequence)
         state_error=1U;
 }
 
+static void save_session(void)
+{
+    saved_total_length=total_len;
+    saved_write_address=write_add;
+    saved_expected_sequence=expected_seq;
+    saved_last_block_length=last_written_block_length;
+}
+
+static void expect_saved_session(void)
+{
+    if(total_len!=saved_total_length || write_add!=saved_write_address
+        || expected_seq!=saved_expected_sequence
+        || last_written_block_length!=saved_last_block_length)
+        state_error=1U;
+}
+
+static void send_start(uint32_t package_length, uint32_t version, uint16_t frame_length)
+{
+    uint8_t index;
+    usart_data.cmd=CMD_START;
+    usart_data.lenth=frame_length;
+    for(index=0U;index<4U;index++)
+    {
+        rxbuf[index]=(uint8_t)(package_length>>(index*8U));
+        rxbuf[index+4U]=(uint8_t)(version>>(index*8U));
+    }
+    process_frame();
+}
+
 uint32_t test_entry(uint32_t scenario)
 {
     uint16_t index;
     ack_calls=nack_calls=write_calls=jump_calls=state_error=0U;
     fail_next_write=0U;
+    transaction_start_ok=1U;
+    check_session_during_transaction=0U;
+    installed_magic=installed_version=transaction_start_calls=flash_begin_calls=0U;
     total_len=264U;
     write_add=APP_ADDR;
     expected_seq=0U;
@@ -67,6 +117,12 @@ uint32_t test_entry(uint32_t scenario)
         && scenario!=11U && scenario!=17U)
         send_data(0U,256U,0x20U);
 
+    /* START 回归先保存已写首块的会话，便于验证拒绝后重发和继续下载。 */
+    if(scenario>=19U)
+    {
+        save_session();
+        check_session_during_transaction=1U;
+    }
     switch(scenario)
     {
         case 0: /* 短尾块写满后丢 ACK，再发送同一块。 */
@@ -131,6 +187,43 @@ uint32_t test_entry(uint32_t scenario)
         case 18:
             *(volatile uint8_t *)(APP_ADDR+10U)=0U;
             send_data(0U,256U,0x20U); expect_progress(256U,1U); break;
+        case 19: /* START 帧长度不合法。 */
+            send_start(512U,13U,7U); break;
+        case 20: /* 包总长低于最小值。 */
+            send_start(263U,13U,8U); break;
+        case 21: /* 包总长超过 App 区。 */
+            send_start(APP_ADDR_END-APP_ADDR+1U,13U,8U); break;
+        case 22: /* 同版本被拒绝。 */
+            installed_magic=FW_MAGIC; installed_version=12U;
+            send_start(512U,12U,8U); break;
+        case 23: /* 低版本被拒绝。 */
+            installed_magic=FW_MAGIC; installed_version=12U;
+            send_start(512U,11U,8U); break;
+        case 24: /* 建立事务失败。 */
+            transaction_start_ok=0U;
+            send_start(512U,13U,8U); break;
+        case 25: /* 成功后才一起更新总长、写指针、序号和上一块记录。 */
+            send_start(512U,13U,8U);
+            if(total_len!=512U || last_written_block_length!=0U
+                || transaction_start_calls!=1U || flash_begin_calls!=1U)
+                state_error=1U;
+            expect_progress(0U,0U);
+            send_data(0U,256U,0x80U); expect_progress(256U,1U); break;
+        case 26: /* 拒绝 START 后仍能重发旧块和接收旧会话尾块。 */
+            send_start(263U,13U,8U);
+            expect_saved_session();
+            send_data(0U,256U,0x20U);
+            send_data(1U,8U,0x40U);
+            expect_progress(264U,2U);
+            if(total_len!=264U || transaction_start_calls!=0U || flash_begin_calls!=0U)
+                state_error=1U;
+            break;
+    }
+    if(scenario>=19U && scenario<=24U)
+    {
+        expect_saved_session();
+        if(flash_begin_calls!=0U || transaction_start_calls!=(scenario==24U ? 1U : 0U))
+            state_error=1U;
     }
     return ack_calls | (nack_calls<<8) | (write_calls<<16) | (state_error<<24);
 }

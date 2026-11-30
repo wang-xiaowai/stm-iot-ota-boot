@@ -27,6 +27,7 @@ Boot 与 App 为两个独立的 Keil 工程。Boot 工程文件为 [project.uvpr
 - VALID 已提交、升级请求未清除时，校验本地事务与 App 后完成收尾；可用的新版本缓存继续走正常升级。
 - PC 本地救援采用 AA55 帧、停等 ACK/NACK、序号及整包 CRC32。
 - 本地救援上一块合法重发只补 ACK，不重复写 Flash；最后一块写满后仍支持重发，序号、长度与已写内容必须一致。
+- START 使用临时参数检查请求，仅在 WRITING 事务建立成功后切换 RAM 会话，拒绝请求时保留原接收进度。
 
 ## Flash 布局
 
@@ -121,15 +122,16 @@ python -m unittest discover -s tests -v
 ```
 
 - 46 项 Python 测试覆盖包格式、协议、PC 工具和事务页格式模型。
-- 另外 2 项 Cortex-M3 仿真回归分别覆盖 17 个 VALID 收尾场景、19 个救援重发场景。
-- 仿真需要可选依赖 `unicorn`，并设置 `KEIL_ARMCLANG`、`KEIL_ARMLINK` 为对应工具的绝对路径；未配置时跳过这 2 项。
-- 2026-12-01 验证结果：配置仿真环境后 48 项全部通过，Keil 编译 0 error、0 warning。
+- 另外 3 项 Cortex-M3 仿真回归覆盖 17 个 VALID 收尾场景、19 个救援重发场景和 8 个 START 会话场景。
+- 仿真需要可选依赖 `unicorn`，并设置 `KEIL_ARMCLANG`、`KEIL_ARMLINK` 为对应工具的绝对路径；未配置时跳过这 3 项。
+- 2026-12-01 验证结果：配置仿真环境后 49 项全部通过，Keil 编译 0 error、0 warning。
 
 | 报告 | 范围 |
 |---|---|
 | [异常与断电测试矩阵](docs/test-reports/2026-09-18-ota-power-failure-matrix-report.md) | 12 项历史硬件测试及其覆盖限制 |
 | [VALID 收尾恢复回归](docs/test-reports/2026-12-01-valid-cleanup-regression.md) | 已提交升级的残留请求处理、新版本继续升级 |
 | [救援 DATA 重发回归](docs/test-reports/2026-12-01-rescue-data-retry-regression.md) | 最后一块重发、重复块一致性及拒绝路径 |
+| [START 会话回归](docs/test-reports/2026-12-01-start-session-regression.md) | 拒绝新 START 后保留原进度，事务成功后才切换会话 |
 
 12 月新增修复已经过编译与仿真回归，尚未重新烧录验收。仿真使用硬件桩，不能代替实际 Flash 擦写、物理串口及断电测试。
 
