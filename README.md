@@ -1,0 +1,144 @@
+# STM32 Bootloader：固件升级与断电恢复
+
+基于 **STM32F103C8 + ESP32-C3** 的单 App 区升级方案。本仓库负责启动校验、从 ESP 缓存拉取固件、升级事务恢复和 PC 串口救援，并提供固件打包、上传、模拟器及回归测试工具。
+
+配套业务 App 见 [stm-iot-ota](https://github.com/wang-xiaowai/stm-iot-ota)。App 负责显示、传感器、联网业务及升级请求；ESP32-C3 运行增加了 `AT+STMOTA*` 命令的定制 ESP-AT 固件，负责缓存完整升级包。
+
+## 整体流程
+
+```text
+PC 上传完整固件包 → ESP32-C3 缓存并校验
+                              ↓
+App 写升级请求 → STM32 复位 → Boot 查询缓存 → 分块写 App → 校验 → 启动 App
+                              ↓ 失败时
+                         PC 本地串口救援
+```
+
+Boot 与 App 为两个独立的 Keil 工程。Boot 工程文件为 [project.uvprojx](project.uvprojx)，业务 App 不在本仓库中。
+
+## 已实现能力
+
+- 校验固件包头、目标型号、长度、包头 CRC32 和 payload CRC32。
+- 跳转前检查 MSP 范围与对齐、复位入口范围及 Thumb 位。
+- 从 ESP 按偏移拉取固件，支持块级 CRC16 校验与有限重试。
+- 采用 `WRITING → VERIFYING → VALID` 事务记录；记录 CRC 与最后写入的 commit 标记用于识别撕裂写。
+- 先提交 WRITING，再擦写 App；从 ESP 拉取时，固件首页最后写入。
+- 未完成事务只从版本、总长和 payload CRC 一致的缓存恢复；VERIFYING 阶段的完整镜像可直接完成校验提交。
+- VALID 已提交、升级请求未清除时，校验本地事务与 App 后完成收尾；可用的新版本缓存继续走正常升级。
+- PC 本地救援采用 AA55 帧、停等 ACK/NACK、序号及整包 CRC32。
+- 本地救援上一块合法重发只补 ACK，不重复写 Flash；最后一块写满后仍支持重发，序号、长度与已写内容必须一致。
+
+## Flash 布局
+
+以下为 STM32 64 KiB Flash 的约定布局，地址区间均包含两端。
+
+| 地址范围 | 用途 |
+|---|---|
+| `0x08000000 ~ 0x080037FF` | Boot 代码预留区，14 KiB |
+| `0x08003800 ~ 0x08003BFF` | 升级事务页，1 KiB |
+| `0x08003C00 ~ 0x08003FFF` | App 升级请求页，1 KiB |
+| `0x08004000 ~ 0x080040FF` | 固件包头，256 字节 |
+| `0x08004100 ~ 0x0800FFFF` | App 向量表与 payload |
+
+完整包最多 `0xC000` 字节，payload 最多 `0xBF00` 字节。多字节头字段按小端存储，格式定义见 [ota_image.h](User/ota_image.h)。构建和修改分区时，应同时核对 Boot、App 链接地址与打包工具。
+
+## 接线
+
+| 通道 | STM32 引脚 | 连接对象 |
+|---|---|---|
+| USART1，本地救援 | PA9/TX、PA10/RX | PC USB 转串口，示例端口 COM4 |
+| USART2，正式 ESP 通道 | PA2/TX、PA3/RX | ESP IO6/RX、IO7/TX |
+
+串口均为 115200、8N1，设备须共地。ESP 下载口与 AT 数据口不是同一个用途；运行 `stmota_upload.py` 时，应连接 ESP 的 AT 数据口。
+
+## 构建 Boot
+
+1. 使用 Keil MDK 打开 `project.uvprojx`，选择 `Target 1`。
+2. 当前工程配置使用 **ARMCC 5.06 update 5（build 528）**。其他机器需先配置可用工具链并重新验证。
+3. 编译并确认 0 error、0 warning；检查代码布局仍在 Boot 预留区内。
+
+下面是本机工具路径示例，在仓库根目录运行：
+
+```powershell
+& 'D:\dbh\embed_tools\keil\UV4\UV4.exe' -b .\project.uvprojx -t 'Target 1' -o .\keil_build.log
+& 'D:\dbh\embed_tools\keil\ARM\ARMCC\bin\fromelf.exe' --bin --output .\Objects\bootloader.bin .\Objects\project.axf
+```
+
+Boot 二进制的烧录起点为 `0x08000000`。App payload 必须按 `0x08004100` 链接，并通过打包或升级流程提供位于 `0x08004000` 的有效包头。不要将原始 App payload 当成完整 OTA 包。
+
+## 使用工具
+
+需要 Python 3，操作串口需要 `pyserial`：
+
+```powershell
+python -m pip install pyserial
+```
+
+### PC 直接救援
+
+让 STM32 进入 Boot 救援等待，关闭占用串口的终端，再运行：
+
+```powershell
+python upgrade_send.py --port COM4 --bin ..\bootloader_ac6_test\Objects\app_payload.bin
+```
+
+原始 payload 的发布版本由 `upgrade_send.py` 中的 `VERSION` 指定，使用前应根据设备当前版本设置。正常升级要求新版本更高；未完成事务的本地救援允许重新发送同版本。
+
+### 上传到 ESP 缓存
+
+原始 App payload 使用 `--bin`，由工具封装包头并复用 `upgrade_send.py` 的版本配置：
+
+```powershell
+python stmota_upload.py --port COM4 --bin ..\bootloader_ac6_test\Objects\app_payload.bin
+```
+
+已带 256 字节包头的完整包使用 `--package`，沿用包内版本，避免重复封装：
+
+```powershell
+python stmota_upload.py --port COM4 --package .\firmware.bin
+```
+
+上传流程包括 BEGIN、分块 WRITE、COMMIT、INFO 核对和整包回读比较。缓存准备完成后，由 App 升级按键或已接入的升级请求入口写请求页并复位，Boot 再从 ESP 拉取。
+
+独立生成完整包可使用 `tools/package_stm32_firmware.py`，参数为 `--input`、`--output`、`--version`；版本必须按实际发布计划填写。
+
+### 模拟 ESP 与故障注入
+
+`tools/stmota_mock_c3.py` 提供 STMOTA INFO/READ 响应，以及 `--drop-once-offset`、`--corrupt-crc-once-offset`、`--stop-at-offset` 故障注入参数。
+
+```powershell
+python tools/stmota_mock_c3.py --help
+```
+
+模拟器输入 `--bin` 指向**完整 OTA 包**。当前正式 Boot 从 USART2 查询缓存，因此模拟器使用的 USB 转串口必须接到 USART2 通道，不能直接沿用 USART1 救援口的接线。
+
+## 测试与证据
+
+在仓库根目录运行：
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+- 46 项 Python 测试覆盖包格式、协议、PC 工具和事务页格式模型。
+- 另外 2 项 Cortex-M3 仿真回归分别覆盖 17 个 VALID 收尾场景、19 个救援重发场景。
+- 仿真需要可选依赖 `unicorn`，并设置 `KEIL_ARMCLANG`、`KEIL_ARMLINK` 为对应工具的绝对路径；未配置时跳过这 2 项。
+- 2026-12-01 验证结果：配置仿真环境后 48 项全部通过，Keil 编译 0 error、0 warning。
+
+| 报告 | 范围 |
+|---|---|
+| [异常与断电测试矩阵](docs/test-reports/2026-09-18-ota-power-failure-matrix-report.md) | 12 项历史硬件测试及其覆盖限制 |
+| [VALID 收尾恢复回归](docs/test-reports/2026-12-01-valid-cleanup-regression.md) | 已提交升级的残留请求处理、新版本继续升级 |
+| [救援 DATA 重发回归](docs/test-reports/2026-12-01-rescue-data-retry-regression.md) | 最后一块重发、重复块一致性及拒绝路径 |
+
+12 月新增修复已经过编译与仿真回归，尚未重新烧录验收。仿真使用硬件桩，不能代替实际 Flash 擦写、物理串口及断电测试。
+
+## 方案边界
+
+- **单 App 槽，不支持旧版本回滚。** 进入写入后旧 App 可能已被覆盖；从匹配缓存重新下载属于恢复升级。
+- 未完成事务且匹配缓存丢失时，留在 Boot 等待 PC 救援。
+- 请求页只有魔数，无法区分残留请求和新人工请求；当 VALID 与本地 App 匹配、C3 无可用缓存时，会清请求并返回当前 App。
+- 当前校验以 CRC 为主，尚未实现固件签名验证；同版本/低版本限制不等同于安全防回滚机制。
+- 本仓库提供 ESP 缓存到 STM32 的升级链路；云端触发、HTTPS 下载和平台侧验收需结合 App 与 ESP 工程确认，不能仅依据本仓库认定云端整链路已完成。
+
+更多设计及实施记录见 [docs/superpowers](docs/superpowers)。
