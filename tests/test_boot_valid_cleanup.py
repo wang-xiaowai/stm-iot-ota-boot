@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def production_function(source, name):
-    match = re.search(r"^(?:static )?(?:uint8_t|void) " + name + r"\([^)]*\)\s*\{.*?^\}",
+    match = re.search(r"^(?:static )?(?:uint(?:8|16|32)_t|void) " + name + r"\([^)]*\)\s*\{.*?^\}",
                       source, re.MULTILINE | re.DOTALL)
     if match is None:
         raise AssertionError("Production function not found: " + name)
@@ -41,7 +41,14 @@ class BootValidCleanupTests(unittest.TestCase):
         source = (ROOT / "User/main.c").read_text("utf-8")
         names = getattr(cls, "function_names", (
             "transaction_is_unfinished", "app_matches_valid_transaction", "run_c3_upgrade"))
-        functions = "\n\n".join(production_function(source, name) for name in names)
+        sources = {"User/main.c": source}
+        functions = []
+        for name in names:
+            path = getattr(cls, "function_sources", {}).get(name, "User/main.c")
+            if path not in sources:
+                sources[path] = (ROOT / path).read_text("utf-8")
+            functions.append(production_function(sources[path], name))
+        functions = "\n\n".join(functions)
         declarations = []
         for name in getattr(cls, "global_names", ()):
             match = re.search(r"^static uint(?:8|16|32)_t\s+" + name + r"\s*=.*?;",
@@ -79,7 +86,7 @@ class BootValidCleanupTests(unittest.TestCase):
         machine.reg_write(arm_const.UC_ARM_REG_SP, 0x20005000)
         machine.reg_write(arm_const.UC_ARM_REG_LR, 0x1001)
         machine.reg_write(arm_const.UC_ARM_REG_R0, scenario)
-        machine.emu_start(entry | 1, 0x1000, count=100000)
+        machine.emu_start(entry | 1, 0x1000, count=getattr(self, "instruction_limit", 100000))
         self.assertEqual(machine.reg_read(arm_const.UC_ARM_REG_PC), 0x1000,
                          "control flow did not return")
         return machine.reg_read(arm_const.UC_ARM_REG_R0)

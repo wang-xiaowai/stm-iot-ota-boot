@@ -4,7 +4,7 @@ import test_boot_valid_cleanup as boot_emulation
 
 
 class BootRescueDataTests(unittest.TestCase):
-    function_names = ("transaction_is_unfinished", "process_rescue_data", "process_frame")
+    function_names = ("transaction_is_unfinished", "process_rescue_data", "process_rescue_end", "process_frame")
     global_names = ("total_len", "write_add", "expected_seq", "last_written_block_length")
     harness_file = "boot_rescue_data_harness.c"
     setUpClass = classmethod(boot_emulation.BootValidCleanupTests.setUpClass.__func__)

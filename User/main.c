@@ -771,6 +771,70 @@ static void process_rescue_data(void)
 	ACK();
 }
 
+/* END 必须对应已接受的 START；重试时从最新事务状态继续，不能重复追加同一状态。 */
+static void process_rescue_end(void)
+{
+	ota_transaction_info_t transaction;
+	uint32_t received_package_crc;
+
+	if(usart_data.lenth!=4U || total_len<(OTA_IMAGE_HEADER_SIZE+8U)
+		|| total_len>APP_ADDR_END-APP_ADDR || write_add!=APP_ADDR+total_len)
+	{
+		NACK();
+		return;
+	}
+	/* 事务中的版本和总长来自成功接受的 START，不能只相信实际包头。 */
+	if(!ota_transaction_load_latest(&transaction)
+		|| transaction.total_size!=total_len
+		|| flash_read_le32(APP_HEADER_ADDR+OTA_IMAGE_FW_VERSION_OFFSET)
+			!=transaction.firmware_version
+		|| flash_read_le32(APP_HEADER_ADDR+OTA_IMAGE_PAYLOAD_SIZE_OFFSET)
+			!=total_len-OTA_IMAGE_HEADER_SIZE)
+	{
+		NACK();
+		return;
+	}
+
+	if(transaction.state==OTA_TRANSACTION_STATE_WRITING)
+	{
+		if(!ota_transaction_append_state(OTA_TRANSACTION_STATE_VERIFYING))
+		{
+			NACK();
+			return;
+		}
+		transaction.state=OTA_TRANSACTION_STATE_VERIFYING;
+	}
+	else if(transaction.state!=OTA_TRANSACTION_STATE_VERIFYING
+		&& transaction.state!=OTA_TRANSACTION_STATE_VALID)
+	{
+		NACK();
+		return;
+	}
+
+	received_package_crc=(uint32_t)rxbuf[0] | (uint32_t)rxbuf[1]<<8
+		| (uint32_t)rxbuf[2]<<16 | (uint32_t)rxbuf[3]<<24;
+	/* 每次重试都重新核对整包 CRC、包头和 App，VALID 也不能绕过镜像校验。 */
+	if(flash_calc_crc(APP_ADDR,total_len)!=received_package_crc || !app_image_is_valid())
+	{
+		NACK();
+		return;
+	}
+	/* VERIFYING 可重新校验并提交；VALID 只做收尾，避免重复提交被状态机拒绝。 */
+	if(transaction.state==OTA_TRANSACTION_STATE_VERIFYING
+		&& !ota_transaction_append_state(OTA_TRANSACTION_STATE_VALID))
+	{
+		NACK();
+		return;
+	}
+	if(!flash_clear_flag(OTA_FLAG_ADDR))
+	{
+		NACK();
+		return;
+	}
+	ACK();
+	jump_to_app();
+}
+
 void process_frame(void)
 {
 	/*
@@ -844,31 +908,9 @@ void process_frame(void)
 			process_rescue_data();
 			break;
 		/* END 的 DATA 长度固定为 4，只携带完整固件包的 CRC32。 */
-		case CMD_END:			 // [AA][55][CMD_END][0x04][0x00][crc32(4B)][CHK]
-				{
-						if(usart_data.lenth!=4U || write_add!=APP_ADDR+total_len)
-						{
-							NACK();
-							break;
-						}
-						uint32_t rx_crc=(uint32_t)rxbuf[0] | (uint32_t)rxbuf[1]<<8 | (uint32_t)rxbuf[2]<<16| (uint32_t)rxbuf[3]<<24;
-						/* 数据写完后先进入 VERIFYING，再做整包 CRC 和固件头/向量表校验。 */
-						if(!ota_transaction_append_state(OTA_TRANSACTION_STATE_VERIFYING))
-						{
-							NACK();
-							break;
-						}
-						if(flash_calc_crc(APP_ADDR,total_len)==rx_crc
-							&& app_image_is_valid()
-							&& ota_transaction_append_state(OTA_TRANSACTION_STATE_VALID)
-							&& flash_clear_flag(OTA_FLAG_ADDR))
-						{ 
-							ACK();
-							jump_to_app(); 
-						}
-            else NACK();
-            break;
-				}
+		case CMD_END: // [AA][55][CMD_END][0x04][0x00][crc32(4B)][CHK]
+			process_rescue_end();
+			break;
     }
 }
 

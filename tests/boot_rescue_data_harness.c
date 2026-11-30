@@ -12,6 +12,8 @@ static uint32_t installed_magic, installed_version, transaction_start_calls, fla
 static uint32_t saved_total_length, saved_write_address;
 static uint8_t saved_expected_sequence;
 static uint16_t saved_last_block_length;
+static uint8_t has_end_transaction;
+static ota_transaction_info_t end_transaction;
 /* PRODUCTION_GLOBALS */
 
 void ACK(void) { ack_calls++; }
@@ -19,9 +21,14 @@ void NACK(void) { nack_calls++; }
 static void send_start_nack(uint32_t version) { NACK(); }
 static uint32_t flash_read_le32(uint32_t address)
 {
+    if(address==APP_HEADER_ADDR+OTA_IMAGE_PAYLOAD_SIZE_OFFSET) return 8U;
     return address==APP_HEADER_ADDR ? installed_magic : installed_version;
 }
-uint8_t ota_transaction_load_latest(ota_transaction_info_t *out) { return 0U; }
+uint8_t ota_transaction_load_latest(ota_transaction_info_t *out)
+{
+    if(has_end_transaction) *out=end_transaction;
+    return has_end_transaction;
+}
 uint8_t ota_transaction_start(uint32_t version, uint32_t size, uint32_t crc)
 {
     transaction_start_calls++;
@@ -103,6 +110,7 @@ uint32_t test_entry(uint32_t scenario)
     ack_calls=nack_calls=write_calls=jump_calls=state_error=0U;
     fail_next_write=0U;
     transaction_start_ok=1U;
+    has_end_transaction=0U;
     check_session_during_transaction=0U;
     installed_magic=installed_version=transaction_start_calls=flash_begin_calls=0U;
     total_len=264U;
@@ -174,6 +182,10 @@ uint32_t test_entry(uint32_t scenario)
             expect_progress(264U,2U); break;
         case 15: /* 成功补 ACK 后仍能完成 END 流程。 */
             send_data(1U,8U,0x40U); send_data(1U,8U,0x40U);
+            has_end_transaction=1U;
+            end_transaction.state=OTA_TRANSACTION_STATE_WRITING;
+            end_transaction.firmware_version=installed_version=12U;
+            end_transaction.total_size=264U;
             usart_data.cmd=CMD_END; usart_data.lenth=4U;
             rxbuf[0]=rxbuf[1]=rxbuf[2]=rxbuf[3]=0U;
             process_frame();
