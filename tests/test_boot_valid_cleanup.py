@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def production_function(source, name):
-    match = re.search(r"^static uint8_t " + name + r"\([^)]*\)\s*\{.*?^\}",
+    match = re.search(r"^(?:static )?(?:uint8_t|void) " + name + r"\([^)]*\)\s*\{.*?^\}",
                       source, re.MULTILINE | re.DOTALL)
     if match is None:
         raise AssertionError("Production function not found: " + name)
@@ -38,12 +38,21 @@ class BootValidCleanupTests(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix="boot-valid-cleanup-")
         cls.addClassCleanup(cls.temp.cleanup)
         directory = Path(cls.temp.name)
-        source = (ROOT / "User/main.c").read_bytes().decode("latin1")
-        functions = "\n\n".join(production_function(source, name) for name in (
+        source = (ROOT / "User/main.c").read_text("utf-8")
+        names = getattr(cls, "function_names", (
             "transaction_is_unfinished", "app_matches_valid_transaction", "run_c3_upgrade"))
-        harness = (ROOT / "tests/boot_valid_cleanup_harness.c").read_text("ascii")
+        functions = "\n\n".join(production_function(source, name) for name in names)
+        declarations = []
+        for name in getattr(cls, "global_names", ()):
+            match = re.search(r"^static uint(?:8|16|32)_t\s+" + name + r"\s*=.*?;",
+                              source, re.MULTILINE)
+            if match is None:
+                raise AssertionError("Production global not found: " + name)
+            declarations.append(match.group(0))
+        harness = (ROOT / "tests" / getattr(cls, "harness_file", "boot_valid_cleanup_harness.c")).read_text("utf-8")
         target = directory / "test.c"
-        target.write_bytes(harness.replace("/* PRODUCTION_FUNCTIONS */", functions).encode("latin1"))
+        harness = harness.replace("/* PRODUCTION_GLOBALS */", "\n".join(declarations))
+        target.write_bytes(harness.replace("/* PRODUCTION_FUNCTIONS */", functions).encode("utf-8"))
         obj = directory / "test.o"
         elf = directory / "test.axf"
         subprocess.run([compiler, "--target=arm-arm-none-eabi", "-mcpu=cortex-m3",

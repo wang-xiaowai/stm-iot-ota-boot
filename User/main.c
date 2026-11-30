@@ -175,6 +175,8 @@ static void ota_test_failpoint(uint32_t point)
 static uint32_t total_len=0;
 static uint32_t write_add=0;
 static uint8_t  expected_seq=0;
+/* 只记录上一块成功写入的长度；重发内容直接与 Flash 比较，不另占数据缓冲区。 */
+static uint16_t last_written_block_length=0U;
 
 /*
  * 固件头统一使用“小端”保存整数，例如 0x12345678 在 Flash 中依次为
@@ -711,6 +713,64 @@ static void send_start_nack(uint32_t current_version)
 	usart_send_bytes(&update_usart,response,(uint16_t)sizeof(response));
 }
 
+/* 停等协议只允许重发上一块；必须先识别重发，再检查新数据的剩余空间。 */
+static void process_rescue_data(void)
+{
+	uint16_t payload_length;
+	uint16_t index;
+	uint32_t previous_block_address;
+
+	if(usart_data.lenth<2U || usart_data.lenth>RX_BUF_SIZE
+		|| total_len<(OTA_IMAGE_HEADER_SIZE+8U)
+		|| total_len>APP_ADDR_END-APP_ADDR
+		|| write_add<APP_ADDR || write_add>APP_ADDR+total_len)
+	{
+		NACK();
+		return;
+	}
+	payload_length=usart_data.lenth-1U;
+
+	/* 即使整包已写满，上一块的 ACK 丢失后仍须允许同一块重发。 */
+	if(last_written_block_length!=0U
+		&& rxbuf[0]==(uint8_t)(expected_seq-1U))
+	{
+		if(payload_length!=last_written_block_length
+			|| last_written_block_length>write_add-APP_ADDR)
+		{
+			NACK();
+			return;
+		}
+		previous_block_address=write_add-last_written_block_length;
+		/* 序号相同还不够：长度与已写入内容也必须完全一致，才能补回 ACK。 */
+		for(index=0U;index<payload_length;index++)
+		{
+			if(*(const volatile uint8_t *)(previous_block_address+index)!=rxbuf[index+1U])
+			{
+				NACK();
+				return;
+			}
+		}
+		ACK();
+		return;
+	}
+
+	/* 新数据必须是期望序号且不越界；更早的旧块和超前块一律拒绝。 */
+	if(rxbuf[0]!=expected_seq || payload_length>APP_ADDR+total_len-write_add)
+	{
+		NACK();
+		return;
+	}
+	if(!flash_write_data(write_add,rxbuf+1,payload_length))
+	{
+		NACK();
+		return;
+	}
+	last_written_block_length=payload_length;
+	write_add+=payload_length;
+	expected_seq++;
+	ACK();
+}
+
 void process_frame(void)
 {
 	/*
@@ -738,6 +798,7 @@ void process_frame(void)
 					}
 					/* 新一轮升级从第 0 个数据块开始。 */
 					expected_seq=0;
+					last_written_block_length=0U;
             total_len = (uint32_t)rxbuf[0] | (uint32_t)rxbuf[1]<<8 | (uint32_t)rxbuf[2]<<16 | (uint32_t)rxbuf[3]<<24;
 					update_ver = (uint32_t)rxbuf[4] | (uint32_t)rxbuf[5]<<8 | (uint32_t)rxbuf[6]<<16 | (uint32_t)rxbuf[7]<<24;
 					/* 固件包不能为空，也不能超过 0x08004000~0x08010000 的 App 区。 */
@@ -774,34 +835,9 @@ void process_frame(void)
             break;
 				}
 		/* 固件头已经是整包开头，所以第 0 个 DATA 块自然会先写入 magic、版本等字段。 */
-		case CMD_DATA:			// [AA][55][CMD_DATA][LEN_L][LEN_H][seq][固件数据...][CHK]
-				{
-						if(usart_data.lenth<2U || total_len==0U
-							|| write_add>APP_ADDR+total_len
-							|| usart_data.lenth-1U>APP_ADDR+total_len-write_add)
-						{
-							NACK();
-							break;
-						}
-						if(expected_seq==rxbuf[0])		// 序号正确：写入本块并等待下一序号
-						{
-							if(!flash_write_data(write_add,rxbuf+1,usart_data.lenth-1U))
-							{
-								NACK();
-								break;
-							}
-							write_add += usart_data.lenth-1;
-							expected_seq++;
-							ACK();
-						}else if(expected_seq>rxbuf[0])			// 序号偏小：该块已收过，只回 ACK，不重复写 Flash
-						{
-							ACK();
-						}else			// 序号偏大：中间发生丢包，回 NACK 要求发送端重试
-						{
-							NACK();
-						}
-            break;
-				}																					//[LEN_L][LEN_H]
+		case CMD_DATA: // [AA][55][CMD_DATA][LEN_L][LEN_H][seq][固件数据...][CHK]
+			process_rescue_data();
+			break;
 		/* END 的 DATA 长度固定为 4，只携带完整固件包的 CRC32。 */
 		case CMD_END:			 // [AA][55][CMD_END][0x04][0x00][crc32(4B)][CHK]
 				{
