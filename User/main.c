@@ -403,6 +403,18 @@ static uint8_t transaction_is_unfinished(const ota_transaction_info_t *transacti
 			|| transaction->state==OTA_TRANSACTION_STATE_VERIFYING);
 }
 
+/* A VALID record permits cleanup only when the installed image still matches. */
+static uint8_t app_matches_valid_transaction(const ota_transaction_info_t *transaction)
+{
+	ota_transport_info_t committed_info={0};
+	if(transaction==0 || transaction->state!=OTA_TRANSACTION_STATE_VALID)
+		return 0U;
+	committed_info.firmware_version=transaction->firmware_version;
+	committed_info.total_size=transaction->total_size;
+	committed_info.payload_crc32=transaction->payload_crc32;
+	return app_image_matches_info(&committed_info);
+}
+
 /*
  * 执行一次 C3 拉取升级。成功时 jump_to_app() 不会返回；返回 0 表示本轮失败，
  * 调用者必须保留事务记录并进入本地救援，绝不能因为失败而清除 WRITING。
@@ -413,14 +425,24 @@ static uint8_t run_c3_upgrade(void)
 	ota_transaction_info_t transaction;		//app事务页的缓存
 	uint8_t has_transaction;
 	uint8_t unfinished;
+	uint8_t can_finish;
+	uint8_t info_ready;
 	//查询上次状态
 	has_transaction=ota_transaction_load_latest(&transaction);
 	unfinished=has_transaction && transaction_is_unfinished(&transaction);
-	if(!ota_transport_begin(&c3_transport_usart))		//初始化清空串口
-		return 0U;
-	if(!c3_query_info_with_retry(&info))		//查询c3缓存的固件信息
-		return 0U;
-	//上次升级未完成
+	can_finish=has_transaction && app_matches_valid_transaction(&transaction);
+	info_ready=ota_transport_begin(&c3_transport_usart)
+		&& c3_query_info_with_retry(&info);
+	/* A missing cache may finish a committed update; a newer cache must proceed. */
+	if(!info_ready || (can_finish && app_image_matches_info(&info)))
+	{
+		if(!can_finish)
+			return 0U;
+		if(!flash_clear_flag(OTA_REQUEST_ADDR))
+			return 0U;
+		jump_to_app();
+		return 1U;
+	}
 	if(unfinished)
 	{
 		/* 断电恢复只能继续同一份缓存，任何摘要不同都留在 Boot 等待人工救援。 */
