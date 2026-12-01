@@ -145,11 +145,12 @@ python -m unittest discover -s tests -v
 | [异常与断电测试矩阵](docs/test-reports/2026-09-18-ota-power-failure-matrix-report.md) | 12 项历史硬件测试及其覆盖限制 |
 | [VALID 收尾恢复回归（历史）](docs/test-reports/2026-12-01-valid-cleanup-regression.md) | 历史实现，当前策略以模块分离报告为准 |
 | [C3 与 IAP 模块分离](docs/test-reports/2026-12-01-c3-iap-separation-report.md) | 无缓存交给 IAP，独立模块及主流程分流验证 |
+| [C3 v17→v18 真机验证](docs/test-reports/2026-12-01-c3-v17-to-v18-hardware-report.md) | 完整基线、用户按键、ESP 拉取升级，用户确认业务正常 |
 | [救援 DATA 重发回归](docs/test-reports/2026-12-01-rescue-data-retry-regression.md) | 最后一块重发、重复块一致性及拒绝路径 |
 | [START 会话回归](docs/test-reports/2026-12-01-start-session-regression.md) | 拒绝新 START 后保留原进度，事务成功后才切换会话 |
 | [END 一致性与重试回归](docs/test-reports/2026-12-01-rescue-end-regression.md) | START 与实际包一致，按事务状态重试校验及收尾 |
 
-12 月新增修复已经过编译与仿真回归，尚未重新烧录验收。仿真使用硬件桩，不能代替实际 Flash 擦写、物理串口及断电测试。
+2026-12-01，模块分离后的 C3 正常链路已完成 v17→v18 按键升级真机验证，用户确认屏幕和基本业务正常。测试在 INFO 和返回处使用过硬件断点，其余新增异常场景仍不能仅凭仿真视为真机验收通过；随机断电和长期运行需另行验证。
 
 ## 方案边界
 
