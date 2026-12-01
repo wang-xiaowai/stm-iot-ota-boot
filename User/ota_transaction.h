@@ -52,6 +52,9 @@ typedef struct
 /* 扫描整页并返回 sequence 最大的有效记录；没有有效记录时返回 0。 */
 uint8_t ota_transaction_load_latest(ota_transaction_info_t *info);
 
+/* 判断事务是否仍处于 WRITING 或 VERIFYING。 */
+uint8_t ota_transaction_is_unfinished(const ota_transaction_info_t *transaction);
+
 /*
  * 开始一次新升级：先擦事务页，再把 WRITING 作为第 0 条记录可靠提交。
  * 调用本函数时旧 App 必须仍然完整，因为擦页后、提交前断电会暂时没有事务记录。

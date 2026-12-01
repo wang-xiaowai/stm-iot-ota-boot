@@ -656,6 +656,46 @@
               <FilePath>.\User\main.c</FilePath>
             </File>
             <File>
+              <FileName>boot_image.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\User\boot_image.c</FilePath>
+            </File>
+            <File>
+              <FileName>boot_image.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\User\boot_image.h</FilePath>
+            </File>
+            <File>
+              <FileName>c3_upgrade.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\User\c3_upgrade.c</FilePath>
+            </File>
+            <File>
+              <FileName>c3_upgrade.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\User\c3_upgrade.h</FilePath>
+            </File>
+            <File>
+              <FileName>iap_upgrade.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\User\iap_upgrade.c</FilePath>
+            </File>
+            <File>
+              <FileName>iap_upgrade.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\User\iap_upgrade.h</FilePath>
+            </File>
+            <File>
+              <FileName>boot_diagnostics.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\User\boot_diagnostics.c</FilePath>
+            </File>
+            <File>
+              <FileName>boot_diagnostics.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\User\boot_diagnostics.h</FilePath>
+            </File>
+            <File>
               <FileName>stm32f10x_it.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\User\stm32f10x_it.h</FilePath>

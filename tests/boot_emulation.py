@@ -1,8 +1,4 @@
-"""Run production Boot control flow on Cortex-M3 emulation, without hardware.
-
-Requires unicorn and KEIL_ARMCLANG / KEIL_ARMLINK executable paths.
-The existing Python-only suite remains usable without these optional tools.
-"""
+"""共用 Cortex-M3 编译和仿真工具，不包含 C3 或 IAP 的业务策略。"""
 import os
 from pathlib import Path
 import re
@@ -21,26 +17,25 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def production_function(source, name):
-    match = re.search(r"^(?:static )?(?:uint(?:8|16|32)_t|void) " + name + r"\([^)]*\)\s*\{.*?^\}",
+    match = re.search(r"^(?:static )?(?:uint(?:8|16|32)_t|void|int) " + name + r"\([^)]*\)\s*\{.*?^\}",
                       source, re.MULTILINE | re.DOTALL)
     if match is None:
         raise AssertionError("Production function not found: " + name)
     return match.group(0)
 
 
-class BootValidCleanupTests(unittest.TestCase):
+class BootEmulationTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         compiler = os.environ.get("KEIL_ARMCLANG")
         linker = os.environ.get("KEIL_ARMLINK")
         if unicorn is None or not compiler or not linker:
             raise unittest.SkipTest("requires unicorn, KEIL_ARMCLANG and KEIL_ARMLINK")
-        cls.temp = tempfile.TemporaryDirectory(prefix="boot-valid-cleanup-")
+        cls.temp = tempfile.TemporaryDirectory(prefix="boot-emulation-")
         cls.addClassCleanup(cls.temp.cleanup)
         directory = Path(cls.temp.name)
         source = (ROOT / "User/main.c").read_text("utf-8")
-        names = getattr(cls, "function_names", (
-            "transaction_is_unfinished", "app_matches_valid_transaction", "run_c3_upgrade"))
+        names = cls.function_names
         sources = {"User/main.c": source}
         functions = []
         for name in names:
@@ -49,14 +44,15 @@ class BootValidCleanupTests(unittest.TestCase):
                 sources[path] = (ROOT / path).read_text("utf-8")
             functions.append(production_function(sources[path], name))
         functions = "\n\n".join(functions)
+        globals_source = (ROOT / getattr(cls, "globals_source", "User/main.c")).read_text("utf-8")
         declarations = []
         for name in getattr(cls, "global_names", ()):
             match = re.search(r"^static uint(?:8|16|32)_t\s+" + name + r"\s*=.*?;",
-                              source, re.MULTILINE)
+                              globals_source, re.MULTILINE)
             if match is None:
                 raise AssertionError("Production global not found: " + name)
             declarations.append(match.group(0))
-        harness = (ROOT / "tests" / getattr(cls, "harness_file", "boot_valid_cleanup_harness.c")).read_text("utf-8")
+        harness = (ROOT / "tests" / cls.harness_file).read_text("utf-8")
         target = directory / "test.c"
         harness = harness.replace("/* PRODUCTION_GLOBALS */", "\n".join(declarations))
         target.write_bytes(harness.replace("/* PRODUCTION_FUNCTIONS */", functions).encode("utf-8"))
@@ -90,28 +86,3 @@ class BootValidCleanupTests(unittest.TestCase):
         self.assertEqual(machine.reg_read(arm_const.UC_ARM_REG_PC), 0x1000,
                          "control flow did not return")
         return machine.reg_read(arm_const.UC_ARM_REG_R0)
-
-    def test_recovery_and_new_upgrade_paths(self):
-        # Result packs: return value, request-clear calls, App jumps, transaction starts.
-        cases = [
-            ("same cached image", 0, 0x00010101),
-            ("cache unavailable", 1, 0x00010101),
-            ("transport initialization failed", 2, 0x00010101),
-            ("newer cache starts upgrade", 3, 0x01000000),
-            ("no valid transaction", 4, 0),
-            ("transaction version mismatch", 5, 0),
-            ("transaction length mismatch", 6, 0),
-            ("transaction CRC mismatch", 7, 0),
-            ("damaged App", 8, 0),
-            ("WRITING without cache", 9, 0),
-            ("VERIFYING without cache", 10, 0),
-            ("request clear failed", 11, 0x00000100),
-            ("older cache remains rejected", 12, 0),
-            ("WRITING still downloads", 13, 0),
-            ("VERIFYING still commits", 14, 0x00010101),
-            ("first upgrade starts", 15, 0x01000000),
-            ("version mismatch without cache", 16, 0),
-        ]
-        for name, scenario, expected in cases:
-            with self.subTest(name=name):
-                self.assertEqual(self.execute(scenario), expected)

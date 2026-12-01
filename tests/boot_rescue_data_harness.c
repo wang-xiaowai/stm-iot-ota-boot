@@ -66,7 +66,7 @@ static void send_data(uint8_t sequence, uint16_t length, uint8_t content)
     rxbuf[0]=sequence;
     for(index=0U;index<length && index<RX_BUF_SIZE-1U;index++)
         rxbuf[index+1U]=(uint8_t)(content+index);
-    process_frame();
+    iap_upgrade_process_frame();
 }
 
 static void expect_progress(uint32_t bytes_written, uint8_t next_sequence)
@@ -101,7 +101,7 @@ static void send_start(uint32_t package_length, uint32_t version, uint16_t frame
         rxbuf[index]=(uint8_t)(package_length>>(index*8U));
         rxbuf[index+4U]=(uint8_t)(version>>(index*8U));
     }
-    process_frame();
+    iap_upgrade_process_frame();
 }
 
 uint32_t test_entry(uint32_t scenario)
@@ -170,7 +170,7 @@ uint32_t test_entry(uint32_t scenario)
             usart_data.cmd=CMD_START; usart_data.lenth=8U;
             rxbuf[0]=8U; rxbuf[1]=1U; rxbuf[2]=rxbuf[3]=0U;
             rxbuf[4]=13U; rxbuf[5]=rxbuf[6]=rxbuf[7]=0U;
-            process_frame();
+            iap_upgrade_process_frame();
             if(last_written_block_length!=0U) state_error=1U;
             send_data(0U,256U,0x80U); expect_progress(256U,1U); break;
         case 13:
@@ -188,7 +188,7 @@ uint32_t test_entry(uint32_t scenario)
             end_transaction.total_size=264U;
             usart_data.cmd=CMD_END; usart_data.lenth=4U;
             rxbuf[0]=rxbuf[1]=rxbuf[2]=rxbuf[3]=0U;
-            process_frame();
+            iap_upgrade_process_frame();
             if(jump_calls!=1U) state_error=1U;
             expect_progress(264U,2U); break;
         case 16:

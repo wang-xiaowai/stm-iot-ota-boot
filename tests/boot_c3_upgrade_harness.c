@@ -1,4 +1,4 @@
-/* Hardware stubs for executing the real Boot upgrade control flow in emulation. */
+/* C3 拉取流程的硬件桩；检查模块只返回结果，不清请求或跳 App。 */
 #include "flash.h"
 #include "ota_transaction.h"
 #include "ota_transport.h"
@@ -9,7 +9,8 @@ static ota_transaction_info_t saved;
 static ota_transport_info_t cached;
 usart_t c3_transport_usart;
 static uint8_t has_record, image_valid, transport_ok, info_ok, clear_ok;
-static uint32_t clear_calls, jump_calls, start_calls;
+static uint32_t clear_calls, jump_calls, start_calls, installed_version;
+static uint8_t download_success, verifying_ok, valid_ok, downloaded_image_corrupt;
 
 void __aeabi_memclr4(void *ptr, uint32_t size)
 {
@@ -28,10 +29,10 @@ static uint8_t c3_query_info_with_retry(ota_transport_info_t *out)
     return info_ok;
 }
 static uint8_t app_image_is_valid(void) { return image_valid; }
-static uint32_t flash_read_le32(uint32_t address) { return 12U; }
+static uint32_t flash_read_le32(uint32_t address) { return installed_version; }
 static uint8_t app_image_matches_info(const ota_transport_info_t *info)
 {
-    return image_valid && info->firmware_version==12U
+    return image_valid && info->firmware_version==installed_version
         && info->total_size==4096U && info->payload_crc32==0x12345678U;
 }
 uint8_t flash_clear_flag(uint32_t address)
@@ -46,10 +47,21 @@ uint8_t ota_transaction_start(uint32_t version, uint32_t size, uint32_t crc)
     start_calls++;
     return 1U;
 }
-uint8_t ota_transaction_append_state(ota_transaction_state_t next) { return 1U; }
-static uint8_t c3_download_image(const ota_transport_info_t *info) { return 0U; }
+uint8_t ota_transaction_append_state(ota_transaction_state_t next)
+{
+    return next==OTA_TRANSACTION_STATE_VERIFYING ? verifying_ok : valid_ok;
+}
+static uint8_t c3_download_image(const ota_transport_info_t *info)
+{
+    if(download_success)
+    {
+        installed_version=info->firmware_version;
+        image_valid=!downloaded_image_corrupt;
+    }
+    return download_success;
+}
 
-/* The Python runner inserts unchanged production functions here. */
+/* 编译和仿真工具在此插入实际生产函数。 */
 /* PRODUCTION_FUNCTIONS */
 
 uint32_t test_entry(uint32_t scenario)
@@ -57,6 +69,9 @@ uint32_t test_entry(uint32_t scenario)
     uint8_t result;
     has_record=image_valid=transport_ok=info_ok=clear_ok=1U;
     clear_calls=jump_calls=start_calls=0U;
+    installed_version=12U;
+    download_success=downloaded_image_corrupt=0U;
+    verifying_ok=valid_ok=1U;
     saved.state=OTA_TRANSACTION_STATE_VALID;
     saved.firmware_version=cached.firmware_version=12U;
     saved.total_size=cached.total_size=4096U;
@@ -79,7 +94,17 @@ uint32_t test_entry(uint32_t scenario)
         case 14: saved.state=OTA_TRANSACTION_STATE_VERIFYING; break;
         case 15: has_record=0U; cached.firmware_version=13U; break;
         case 16: saved.firmware_version=11U; info_ok=0U; break;
+        case 17: cached.firmware_version=13U; download_success=1U; break;
+        case 18: cached.firmware_version=13U; break;
+        case 19: cached.firmware_version=13U; download_success=1U; verifying_ok=0U; break;
+        case 20: cached.firmware_version=13U; download_success=1U; valid_ok=0U; break;
+        case 21: cached.firmware_version=13U; download_success=1U; downloaded_image_corrupt=1U; break;
+        case 22: saved.payload_crc32=0U; info_ok=0U; break;
+        case 23: saved.payload_crc32=0U; break;
+        case 24: has_record=0U; image_valid=0U; cached.firmware_version=13U; download_success=1U; break;
+        case 25: saved.state=OTA_TRANSACTION_STATE_WRITING; download_success=1U; break;
+        case 26: saved.state=OTA_TRANSACTION_STATE_VERIFYING; image_valid=0U; download_success=1U; break;
     }
-    result=run_c3_upgrade();
+    result=c3_upgrade_run();
     return result | (clear_calls<<8) | (jump_calls<<16) | (start_calls<<24);
 }

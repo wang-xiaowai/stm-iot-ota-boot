@@ -16,6 +16,19 @@ App 写升级请求 → STM32 复位 → Boot 查询缓存 → 分块写 App →
 
 Boot 与 App 为两个独立的 Keil 工程。Boot 工程文件为 [project.uvprojx](project.uvprojx)，业务 App 不在本仓库中。
 
+### Boot 模块分工
+
+| 模块 | 职责 |
+|---|---|
+| [main.c](User/main.c) | 启动分流，C3 成功后清请求并启动；失败进入 IAP |
+| [c3_upgrade.c](User/c3_upgrade.c) | 只查询、拉取和校验 ESP 固件，返回结果，不清请求、不跳 App |
+| [iap_upgrade.c](User/iap_upgrade.c) | 独立等待 PC 的 START/DATA/END，持有本地会话并完成收尾 |
+| [boot_image.c](User/boot_image.c) | 共用镜像校验和跳转 |
+| [ota_transaction.c](User/ota_transaction.c) | 共用事务记录，不决定升级通道 |
+| [boot_diagnostics.c](User/boot_diagnostics.c) | 诊断模式和断电停点，开关位于对应头文件 |
+
+C3 无缓存或失败时，保留请求并进入 IAP，不根据历史 VALID 自动返回旧 App。两个升级模块互不调用，仅共用镜像校验、Flash 和事务能力。
+
 ## 已实现能力
 
 - 校验固件包头、目标型号、长度、包头 CRC32 和 payload CRC32。
@@ -24,7 +37,7 @@ Boot 与 App 为两个独立的 Keil 工程。Boot 工程文件为 [project.uvpr
 - 采用 `WRITING → VERIFYING → VALID` 事务记录；记录 CRC 与最后写入的 commit 标记用于识别撕裂写。
 - 先提交 WRITING，再擦写 App；从 ESP 拉取时，固件首页最后写入。
 - 未完成事务只从版本、总长和 payload CRC 一致的缓存恢复；VERIFYING 阶段的完整镜像可直接完成校验提交。
-- VALID 已提交、升级请求未清除时，校验本地事务与 App 后完成收尾；可用的新版本缓存继续走正常升级。
+- C3 返回成功后由主流程清请求并跳 App；无缓存或失败则进入 IAP。已完成事务的快速确认也必须具有可查询、完全匹配的 ESP 缓存。
 - PC 本地救援采用 AA55 帧、停等 ACK/NACK、序号及整包 CRC32。
 - 本地救援上一块合法重发只补 ACK，不重复写 Flash；最后一块写满后仍支持重发，序号、长度与已写内容必须一致。
 - START 使用临时参数检查请求，仅在 WRITING 事务建立成功后切换 RAM 会话，拒绝请求时保留原接收进度。
@@ -123,14 +136,15 @@ python -m unittest discover -s tests -v
 ```
 
 - 46 项 Python 测试覆盖包格式、协议、PC 工具和事务页格式模型。
-- 另外 5 项 Cortex-M3 仿真回归覆盖 17 个 VALID 收尾场景、19 个救援重发场景、8 个 START 会话场景和 20 个 END 场景。
-- 仿真需要可选依赖 `unicorn`，并设置 `KEIL_ARMCLANG`、`KEIL_ARMLINK` 为对应工具的绝对路径；未配置时跳过这 5 项。
-- 2026-12-01 验证结果：配置仿真环境后 51 项全部通过，Keil 编译 0 error、0 warning。
+- 另外 6 项 Cortex-M3 仿真回归覆盖 27 个 C3 场景、12 个启动分流场景、19 个救援重发场景、8 个 START 会话场景和 20 个 END 场景。
+- 仿真需要可选依赖 `unicorn`，并设置 `KEIL_ARMCLANG`、`KEIL_ARMLINK` 为对应工具的绝对路径；未配置时跳过这 6 项。
+- 2026-12-01 验证结果：配置仿真环境后 52 项全部通过，Keil 编译 0 error、0 warning。
 
 | 报告 | 范围 |
 |---|---|
 | [异常与断电测试矩阵](docs/test-reports/2026-09-18-ota-power-failure-matrix-report.md) | 12 项历史硬件测试及其覆盖限制 |
-| [VALID 收尾恢复回归](docs/test-reports/2026-12-01-valid-cleanup-regression.md) | 已提交升级的残留请求处理、新版本继续升级 |
+| [VALID 收尾恢复回归（历史）](docs/test-reports/2026-12-01-valid-cleanup-regression.md) | 历史实现，当前策略以模块分离报告为准 |
+| [C3 与 IAP 模块分离](docs/test-reports/2026-12-01-c3-iap-separation-report.md) | 无缓存交给 IAP，独立模块及主流程分流验证 |
 | [救援 DATA 重发回归](docs/test-reports/2026-12-01-rescue-data-retry-regression.md) | 最后一块重发、重复块一致性及拒绝路径 |
 | [START 会话回归](docs/test-reports/2026-12-01-start-session-regression.md) | 拒绝新 START 后保留原进度，事务成功后才切换会话 |
 | [END 一致性与重试回归](docs/test-reports/2026-12-01-rescue-end-regression.md) | START 与实际包一致，按事务状态重试校验及收尾 |
@@ -141,7 +155,7 @@ python -m unittest discover -s tests -v
 
 - **单 App 槽，不支持旧版本回滚。** 进入写入后旧 App 可能已被覆盖；从匹配缓存重新下载属于恢复升级。
 - 未完成事务且匹配缓存丢失时，留在 Boot 等待 PC 救援。
-- 请求页只有魔数，无法区分残留请求和新人工请求；当 VALID 与本地 App 匹配、C3 无可用缓存时，会清请求并返回当前 App。
+- 请求页只有魔数，无法区分残留请求和新人工请求；请求存在而 C3 无可用缓存时保留请求、等待 IAP，不自动返回旧 App。
 - 当前校验以 CRC 为主，尚未实现固件签名验证；同版本/低版本限制不等同于安全防回滚机制。
 - 本仓库提供 ESP 缓存到 STM32 的升级链路；云端触发、HTTPS 下载和平台侧验收需结合 App 与 ESP 工程确认，不能仅依据本仓库认定云端整链路已完成。
 

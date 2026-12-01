@@ -294,3 +294,11 @@ uint8_t ota_transaction_append_state(ota_transaction_state_t next_state)
 	next.sequence=latest.sequence+1U;
 	return transaction_append_record(&next);
 }
+
+/* 共用进度判断，不决定从哪个通道升级。 */
+uint8_t ota_transaction_is_unfinished(const ota_transaction_info_t *transaction)
+{
+	return transaction!=0
+		&& (transaction->state==OTA_TRANSACTION_STATE_WRITING
+			|| transaction->state==OTA_TRANSACTION_STATE_VERIFYING);
+}

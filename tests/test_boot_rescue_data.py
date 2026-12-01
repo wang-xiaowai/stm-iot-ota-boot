@@ -1,14 +1,14 @@
 """执行实际救援 DATA/START/END 控制流，检查丢 ACK 后重发及错误帧处理。"""
-import unittest
-import test_boot_valid_cleanup as boot_emulation
+import boot_emulation
 
 
-class BootRescueDataTests(unittest.TestCase):
-    function_names = ("transaction_is_unfinished", "process_rescue_data", "process_rescue_end", "process_frame")
+class BootRescueDataTests(boot_emulation.BootEmulationTestCase):
+    function_names = ("ota_transaction_is_unfinished", "process_rescue_data", "process_rescue_end", "iap_upgrade_process_frame")
+    function_sources = {name: "User/iap_upgrade.c" for name in function_names}
+    function_sources["ota_transaction_is_unfinished"] = "User/ota_transaction.c"
+    globals_source = "User/iap_upgrade.c"
     global_names = ("total_len", "write_add", "expected_seq", "last_written_block_length")
     harness_file = "boot_rescue_data_harness.c"
-    setUpClass = classmethod(boot_emulation.BootValidCleanupTests.setUpClass.__func__)
-    execute = boot_emulation.BootValidCleanupTests.execute
 
     def test_lost_ack_and_invalid_retransmissions(self):
         # 返回值依次记录 ACK、NACK、写 Flash 调用次数及状态错误标记。

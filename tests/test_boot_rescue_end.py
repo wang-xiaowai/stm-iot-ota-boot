@@ -1,17 +1,17 @@
 """实际 END 控制流与真实镜像校验的 Cortex-M3 回归。"""
-import unittest
-import test_boot_valid_cleanup as boot_emulation
+import boot_emulation
 
 
-class BootRescueEndTests(unittest.TestCase):
+class BootRescueEndTests(boot_emulation.BootEmulationTestCase):
     function_names = ("flash_read_le16", "flash_read_le32", "flash_calc_crc",
                       "app_image_is_valid", "process_rescue_end")
-    function_sources = {"flash_calc_crc": "User/flash.c"}
+    function_sources = {name: "User/boot_image.c" for name in function_names}
+    function_sources["flash_calc_crc"] = "User/flash.c"
+    function_sources["process_rescue_end"] = "User/iap_upgrade.c"
+    globals_source = "User/iap_upgrade.c"
     global_names = ("total_len", "write_add")
     harness_file = "boot_rescue_end_harness.c"
     instruction_limit = 500000
-    setUpClass = classmethod(boot_emulation.BootValidCleanupTests.setUpClass.__func__)
-    execute = boot_emulation.BootValidCleanupTests.execute
 
     def check_cases(self, cases):
         for name, scenario, ack, nack, verifying, valid, clear, jumps in cases:
