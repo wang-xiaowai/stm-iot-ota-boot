@@ -23,6 +23,8 @@ void usart_send_string(usart_t *p,const char *command)
     (void)p;(void)command;query_count++;
     if(scenario_id==0U && query_count==1U)
         schedule("\r\nbusy p...\r\n",now_ms+2U,"\r\n+CWJAP:3\r\n\r\nERROR\r\n",7000U);
+    else if(scenario_id==9U && query_count==1U)
+        schedule("\r\nbusy p...\r\n",now_ms+2U,"\r\nOK\r\n",19960U);
     else if(scenario_id==1U)
         schedule("\r\nbusy p...\r\n",now_ms+2U,0,0U);
     else if(scenario_id==2U)
@@ -56,7 +58,8 @@ uint32_t test_entry(uint32_t scenario)
 {
     ota_transport_info_t cached;
     ota_transport_result_t result;
-    scenario_id=scenario;now_ms=query_count=reports=0U;current=following=0;
+    scenario_id=(scenario==7U || scenario==8U)?1U:scenario;
+    now_ms=query_count=reports=0U;current=following=0;
     result=ota_transport_get_info_ready(&port,&cached,report);
     CHECK(now_ms<=STMOTA_INFO_TOTAL_TIMEOUT_MS);
     if(scenario==0U) {
@@ -73,6 +76,14 @@ uint32_t test_entry(uint32_t scenario)
         CHECK(result==OTA_TRANSPORT_TIMEOUT && query_count==STMOTA_REQUEST_MAX_RETRY);
     } else if(scenario==5U) {
         CHECK(result==OTA_TRANSPORT_TIMEOUT && query_count==0U && now_ms==300U);
+    } else if(scenario==7U || scenario==8U) {
+        CHECK(result==OTA_TRANSPORT_TIMEOUT && now_ms==STMOTA_INFO_TOTAL_TIMEOUT_MS);
+        scenario_id=6U;
+        if(scenario==7U)result=ota_transport_get_info(&port,&cached);
+        else result=ota_transport_get_info_ready(&port,&cached,report);
+        CHECK(result==OTA_TRANSPORT_OK && query_count==2U && cached.firmware_version==18U);
+    } else if(scenario==9U) {
+        CHECK(result==OTA_TRANSPORT_TIMEOUT && query_count==2U && now_ms==STMOTA_INFO_TOTAL_TIMEOUT_MS);
     } else {
         CHECK(result==OTA_TRANSPORT_OK && query_count==1U);
     }

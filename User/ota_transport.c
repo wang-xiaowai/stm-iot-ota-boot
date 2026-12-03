@@ -6,29 +6,22 @@
 #define OTA_TRANSPORT_COMMAND_BUFFER_SIZE 64U
 #define OTA_TRANSPORT_MAX_NOISE_LINES 8U
 
-/* Boot 单线程串行调用；总预算覆盖重试、旧命令等待及逐字节接收。 */
-static uint8_t info_budget_active=0U;
-static uint32_t info_budget_start=0U;
-
-static uint32_t transport_timeout_remaining(uint32_t timeout_ms)
+/* 只做“当前计数减起点”的计算，不保存状态，不决定调用方的接收模式。 */
+static uint32_t transport_remaining_ms(uint32_t start_cycles,uint32_t timeout_ms)
 {
-	uint32_t elapsed,remaining;
-	if(!info_budget_active)return timeout_ms;
-	elapsed=usart_timeout_elapsed_ms(info_budget_start);
-	if(elapsed>=STMOTA_INFO_TOTAL_TIMEOUT_MS)return 0U;
-	remaining=STMOTA_INFO_TOTAL_TIMEOUT_MS-elapsed;
-	return remaining<timeout_ms?remaining:timeout_ms;
+	uint32_t elapsed=usart_timeout_elapsed_ms(start_cycles);
+	return elapsed>=timeout_ms?0U:timeout_ms-elapsed;
 }
 
-/* 连续输入也必须有限退出，不能在排空串口时绕过握手总预算。 */
-static uint8_t transport_discard_input(usart_t *port)
+/* 调用方明确给出本次排空时限，避免连续输入导致无限等待。 */
+static uint8_t transport_discard_input(usart_t *port,uint32_t timeout_ms)
 {
 	uint32_t start=usart_timeout_start();
+	uint32_t remaining;
 	uint8_t ignored;
-	while(usart_timeout_elapsed_ms(start)<100U)
+	while((remaining=transport_remaining_ms(start,timeout_ms))!=0U)
 	{
-		uint32_t remaining=transport_timeout_remaining(20U);
-		if(remaining==0U)return 0U;
+		if(remaining>20U)remaining=20U;
 		if(!usart_receive_byte_timeout(port,&ignored,remaining))return 1U;
 	}
 	return 0U;
@@ -64,11 +57,13 @@ static uint16_t transport_crc16(const uint8_t *data,uint16_t len)
  * 解析esp回复命令
  * 从串口读取一行 ASCII 文本，行末必须是 CRLF。
  * 返回的 line 不包含 CRLF，并额外补 '\0'，方便后面的数字解析。
+ * query_start_cycles 由 INFO 查询传入；普通 READ 传空指针，仅使用单字节超时。
  */
 static ota_transport_result_t transport_read_line(usart_t *port,
-	char *line,uint16_t capacity)
+	char *line,uint16_t capacity,const uint32_t *query_start_cycles)
 {
 	uint16_t used=0U;
+	uint32_t wait_ms;
 	uint8_t byte;
 	uint8_t saw_cr=0U;
 
@@ -76,7 +71,14 @@ static ota_transport_result_t transport_read_line(usart_t *port,
 		return OTA_TRANSPORT_BAD_ARGUMENT;
 	while(used<capacity-1U)
 	{
-		if(!usart_receive_byte_timeout(port,&byte,transport_timeout_remaining(STMOTA_RESPONSE_TIMEOUT_MS)))
+		wait_ms=STMOTA_RESPONSE_TIMEOUT_MS;
+		if(query_start_cycles!=NULL)
+		{
+			uint32_t remaining=transport_remaining_ms(*query_start_cycles,
+				STMOTA_INFO_TOTAL_TIMEOUT_MS);
+			if(remaining<wait_ms)wait_ms=remaining;
+		}
+		if(!usart_receive_byte_timeout(port,&byte,wait_ms))
 			return OTA_TRANSPORT_TIMEOUT;
 		if(saw_cr)
 		{
@@ -105,13 +107,13 @@ static ota_transport_result_t transport_read_line(usart_t *port,
  * 只允许跳过固定数量，避免线路持续收到垃圾时无限等待。
  */
 static ota_transport_result_t transport_read_business_line(usart_t *port,
-	char *line,uint16_t capacity)
+	char *line,uint16_t capacity,const uint32_t *query_start_cycles)
 {
 	uint8_t skipped;
 	ota_transport_result_t result;
 	for(skipped=0U;skipped<OTA_TRANSPORT_MAX_NOISE_LINES;skipped++)
 	{
-		result=transport_read_line(port,line,capacity);
+		result=transport_read_line(port,line,capacity,query_start_cycles);
 		if(result!=OTA_TRANSPORT_OK)
 			return result;
 		if(strcmp(line,"busy p...")==0)return OTA_TRANSPORT_BUSY;
@@ -257,24 +259,34 @@ uint8_t ota_transport_begin(usart_t *port)
 	/* 排空函数本身也需要毫秒超时，所以必须先启动 SysTick 再调用它。 */
 	if(!usart_polling_timeout_init())
 		return 0U;
-	return transport_discard_input(port);
+	return transport_discard_input(port,100U);
 }
 
-ota_transport_result_t ota_transport_get_info(usart_t *port,
-	ota_transport_info_t *info)
+/* 查询起点通过参数向下传递，重试不会重新开始总计时。 */
+static ota_transport_result_t transport_query_info(usart_t *port,
+	ota_transport_info_t *info,const uint32_t *query_start_cycles)
 {
 	char line[OTA_TRANSPORT_LINE_BUFFER_SIZE];
 	const char *cursor;
 	uint32_t protocol_version;
 	uint32_t target_id;
 	uint32_t chunk_size;
+	uint32_t discard_timeout_ms=100U;
 	ota_transport_result_t result;
 
 	if(port==0 || info==0)
 		return OTA_TRANSPORT_BAD_ARGUMENT;
-	if(!transport_discard_input(port))return OTA_TRANSPORT_TIMEOUT;
+	if(query_start_cycles!=NULL)
+	{
+		uint32_t remaining=transport_remaining_ms(*query_start_cycles,STMOTA_INFO_TOTAL_TIMEOUT_MS);
+		if(remaining<discard_timeout_ms)discard_timeout_ms=remaining;
+	}
+	if(!transport_discard_input(port,discard_timeout_ms))return OTA_TRANSPORT_TIMEOUT;
+	if(query_start_cycles!=NULL
+		&& usart_timeout_elapsed_ms(*query_start_cycles)>=STMOTA_INFO_TOTAL_TIMEOUT_MS)
+		return OTA_TRANSPORT_TIMEOUT;
 	usart_send_string(port,STMOTA_INFO_COMMAND);
-	result=transport_read_business_line(port,line,sizeof(line));	//跳过空行与回显，BUSY 交握手层处理
+	result=transport_read_business_line(port,line,sizeof(line),query_start_cycles);
 	if(result!=OTA_TRANSPORT_OK)
 		return result;
 	if(!transport_line_starts_with(line,STMOTA_INFO_RESPONSE_PREFIX,&cursor)
@@ -287,7 +299,7 @@ ota_transport_result_t ota_transport_get_info(usart_t *port,
 		return OTA_TRANSPORT_BAD_FORMAT;
 
 	/* INFO 后必须恰好再跟一行 OK，多余或缺失字符都不接受。 */
-	result=transport_read_business_line(port,line,sizeof(line));
+	result=transport_read_business_line(port,line,sizeof(line),query_start_cycles);
 	if(result!=OTA_TRANSPORT_OK)
 		return result;
 	if(strcmp(line,"OK")!=0)
@@ -303,14 +315,20 @@ ota_transport_result_t ota_transport_get_info(usart_t *port,
 	return OTA_TRANSPORT_OK;
 }
 
+ota_transport_result_t ota_transport_get_info(usart_t *port,
+	ota_transport_info_t *info)
+{
+	return transport_query_info(port,info,NULL);
+}
+
 /* 此处的 OK/ERROR 属于之前被 App 留下的命令，不代表本次 INFO 成功。 */
-static ota_transport_result_t transport_wait_previous_command(usart_t *port)
+static ota_transport_result_t transport_wait_previous_command(usart_t *port,uint32_t query_start_cycles)
 {
 	char line[OTA_TRANSPORT_LINE_BUFFER_SIZE];
 	ota_transport_result_t result;
-	while(transport_timeout_remaining(1U)!=0U)
+	while(usart_timeout_elapsed_ms(query_start_cycles)<STMOTA_INFO_TOTAL_TIMEOUT_MS)
 	{
-		result=transport_read_line(port,line,sizeof(line));
+		result=transport_read_line(port,line,sizeof(line),&query_start_cycles);
 		if(result==OTA_TRANSPORT_TIMEOUT)continue;
 		if(result!=OTA_TRANSPORT_OK)return result;
 		if(strcmp(line,"OK")==0 || strcmp(line,"ERROR")==0)return OTA_TRANSPORT_OK;
@@ -322,18 +340,19 @@ ota_transport_result_t ota_transport_get_info_ready(usart_t *port,
 	ota_transport_info_t *info,void (*report)(ota_transport_result_t))
 {
 	ota_transport_result_t result=OTA_TRANSPORT_TIMEOUT;
+	uint32_t query_start_cycles;
 	uint8_t failures=0U;
 	if(port==0 || info==0)return OTA_TRANSPORT_BAD_ARGUMENT;
-	info_budget_start=usart_timeout_start();
-	info_budget_active=1U;
-	while(failures<STMOTA_REQUEST_MAX_RETRY && transport_timeout_remaining(1U)!=0U)
+	query_start_cycles=usart_timeout_start();
+	while(failures<STMOTA_REQUEST_MAX_RETRY
+		&& usart_timeout_elapsed_ms(query_start_cycles)<STMOTA_INFO_TOTAL_TIMEOUT_MS)
 	{
-		result=ota_transport_get_info(port,info);
+		result=transport_query_info(port,info,&query_start_cycles);
 		if(result==OTA_TRANSPORT_OK)break;
 		if(report!=0)report(result);
 		if(result==OTA_TRANSPORT_BUSY)
 		{
-			result=transport_wait_previous_command(port);
+			result=transport_wait_previous_command(port,query_start_cycles);
 			if(result!=OTA_TRANSPORT_OK)
 			{
 				if(report!=0)report(result);
@@ -343,8 +362,8 @@ ota_transport_result_t ota_transport_get_info_ready(usart_t *port,
 		}
 		else failures++;
 	}
-	if(transport_timeout_remaining(1U)==0U)result=OTA_TRANSPORT_TIMEOUT;
-	info_budget_active=0U;
+	if(usart_timeout_elapsed_ms(query_start_cycles)>=STMOTA_INFO_TOTAL_TIMEOUT_MS)
+		return OTA_TRANSPORT_TIMEOUT;
 	return result;
 }
 
@@ -375,7 +394,7 @@ ota_transport_result_t ota_transport_read_block(usart_t *port,
 
 	usart_discard_received_bytes(port);
 	usart_send_bytes(port,(const uint8_t *)command,command_len);
-	result=transport_read_business_line(port,line,sizeof(line));
+	result=transport_read_business_line(port,line,sizeof(line),NULL);
 	if(result!=OTA_TRANSPORT_OK)
 		return result;
 	if(!transport_line_starts_with(line,STMOTA_DATA_RESPONSE_PREFIX,&cursor)

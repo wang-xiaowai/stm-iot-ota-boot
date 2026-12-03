@@ -36,7 +36,8 @@ class BootTransportBusyTests(boot_emulation.BootEmulationTestCase):
 
     def test_busy_handoff_and_deadline(self):
         names = ('BUSY 后旧联网命令7秒结束再查询', '一直忙20秒退出', '旧OK不能作为INFO',
-                 '不断BUSY也不能突破总预算', 'INFO缺少OK不成功', '持续噪声不能无限排空', '普通INFO')
+                 '不断BUSY也不能突破总预算', 'INFO缺少OK不成功', '持续噪声不能无限排空', '普通INFO',
+                 '单次查询不继承旧握手时限', '第二轮握手重新计时', '截止前剩余时间不足以收完整响应')
         for scenario, name in enumerate(names):
             with self.subTest(name=name):
                 self.assertEqual(self.execute(scenario), 0, '返回值为 C 断言行号')
