@@ -5,6 +5,7 @@
 #include "ota_transport.h"
 #include "ota_transport_protocol.h"
 #include "c3_upgrade.h"
+#include "boot_ota_log.h"
 
 #define CHECK(condition) do { if(!(condition)) return __LINE__; } while(0)
 static uint8_t package[2501];
@@ -13,6 +14,50 @@ static ota_transaction_info_t legacy;
 static uint8_t has_legacy,no_cache,bad_info,partial_write;
 static uint32_t fail_offset,first_offset,reads,erases[3],metadata_erases;
 usart_t c3_transport_usart;
+usart_t update_usart={.usart=USART1,.baudrate=115200U};
+static char log_output[4096];
+static uint32_t log_length;
+static uint8_t uart_flags,log_order_error;
+
+static uint8_t log_contains(const char *text)
+{
+    uint32_t start,index;
+    for(start=0U;start<log_length;start++) {
+        for(index=0U;text[index]!='\0' && start+index<log_length;index++)
+            if(log_output[start+index]!=text[index]) break;
+        if(text[index]=='\0') return 1U;
+    }
+    return 0U;
+}
+
+void usart_init(usart_t *port) { if(port!=&update_usart) log_order_error=1U; }
+void usart_receive_interrupt_enable(usart_t *port,FunctionalState enabled)
+{
+    if(port!=&update_usart || enabled!=DISABLE) log_order_error=1U;
+}
+FlagStatus USART_GetFlagStatus(USART_TypeDef *port,uint16_t flag)
+{
+    if(port!=USART1) log_order_error=1U;
+    return (uart_flags & (flag==USART_FLAG_TXE?1U:2U))?SET:RESET;
+}
+void USART_SendData(USART_TypeDef *port,uint16_t data)
+{
+    if(port!=USART1 || log_length+1U>=sizeof(log_output)) { log_order_error=1U;return; }
+    log_output[log_length++]=(char)data;log_output[log_length]='\0';
+    if(data=='\n') {
+        /* 日志不能先于持久化提交；每一条完成消息都必须有可加载的页面记录。 */
+        uint32_t start=log_length>2U?log_length-2U:0U;
+        uint32_t index=0U;
+        const char *prefix="[OTA] 页已提交 ";
+        ota_progress_info_t progress;
+        while(start>0U && log_output[start-1U]!='\n') start--;
+        while(prefix[index]!='\0' && prefix[index]==log_output[start+index]) index++;
+        if(prefix[index]=='\0') {
+            if(ota_progress_load(&ota_progress_stm32,&progress)!=OTA_PROGRESS_OK
+                || progress.completed_pages==0U) log_order_error=1U;
+        }
+    }
+}
 
 void __aeabi_memcpy(void *dst,const void *src,uint32_t size)
 {
@@ -115,6 +160,8 @@ uint32_t test_entry(uint32_t scenario)
     has_legacy=no_cache=bad_info=partial_write=0U;
     metadata_erases=reads=0U;erases[0]=erases[1]=erases[2]=0U;
     fail_offset=0xFFFFFFFFUL;
+    update_usart.usart=USART1;
+    log_length=0U;log_output[0]='\0';uart_flags=3U;log_order_error=0U;
     if(scenario==0U) {
         CHECK(c3_upgrade_run()==1U);
         CHECK(ota_progress_load(&ota_progress_stm32,&progress)==OTA_PROGRESS_OK);
@@ -130,15 +177,19 @@ uint32_t test_entry(uint32_t scenario)
         if(scenario==2U) cache.payload_crc32^=1U;
         if(scenario==3U) no_cache=1U;
         if(scenario==4U) ((uint8_t *)APP_ADDR)[1024]^=1U;
+        log_length=0U;log_output[0]='\0';
         if(scenario==9U) {
             for(i=1U;i<OTA_PROGRESS_SLOT_COUNT;i++) ((uint8_t *)OTA_PROGRESS_ADDR)[32U+i*16U]=0U;
         }
         CHECK(c3_upgrade_run()==((scenario==2U || scenario==3U)?0U:1U));
         if(scenario==1U) CHECK(first_offset==2048U && erases[1]==1U && metadata_erases==1U);
+        if(scenario==1U) CHECK(log_contains("恢复事务，已提交页CRC通过 版本=18 已提交=1/3 下一页=2 偏移=2048"));
+        if(scenario==4U) CHECK(log_contains("已提交页CRC不匹配，整包重传"));
         if(scenario==2U || scenario==3U) CHECK(reads==0U && metadata_erases==1U);
         if(scenario==4U || scenario==9U) CHECK(first_offset==1024U && erases[1]==2U && metadata_erases==2U);
     } else if(scenario==5U) {
         partial_write=1U;CHECK(c3_upgrade_run()==0U);
+        CHECK(!log_contains("页已提交") && !log_contains("VALID已提交"));
         CHECK(ota_progress_load(&ota_progress_stm32,&progress)==OTA_PROGRESS_OK && progress.completed_pages==0U);
         partial_write=0U;reads=0U;
         CHECK(c3_upgrade_run()==1U && first_offset==1024U && erases[1]==2U && metadata_erases==1U);
@@ -178,6 +229,21 @@ uint32_t test_entry(uint32_t scenario)
         ((uint8_t *)OTA_PROGRESS_ADDR)[40]^=1U;
         fail_offset=0xFFFFFFFFUL;reads=0U;
         CHECK(c3_upgrade_run()==0U && metadata_erases==1U && reads==0U);
+    } else if(scenario==16U || scenario==17U) {
+        uart_flags=scenario==16U?0U:1U;
+        CHECK(c3_upgrade_run()==1U);
+        CHECK(ota_progress_load(&ota_progress_stm32,&progress)==OTA_PROGRESS_OK
+            && progress.state==OTA_PROGRESS_VALID);
+        if(scenario==16U) CHECK(log_length==0U);
+        else CHECK(!log_contains("页已提交"));
+    } else if(scenario==18U) {
+        boot_ota_log_begin();
+        boot_ota_log_event("数值",0xFFFFFFFFUL);
+        CHECK(log_contains("数值=4294967295\r\n"));
+        i=log_length;boot_ota_log_stop();
+        boot_ota_log_event("停止后禁止发送",1U);
+        CHECK(log_length==i);
     } else return 0xFFFFFFFFUL;
+    CHECK(log_order_error==0U);
     return 0U;
 }

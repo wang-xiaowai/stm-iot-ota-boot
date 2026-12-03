@@ -2,6 +2,9 @@
 #include "flash.h"
 #include "ota_transaction.h"
 #include "ota_progress_stm32.h"
+static uint32_t log_stop_calls,log_after_stop;
+void boot_ota_log_event(const char *event,uint32_t value) { if(log_stop_calls) log_after_stop=1U; }
+void boot_ota_log_stop(void) { log_stop_calls++; }
 const ota_progress_flash_t ota_progress_stm32={0};
 static uint8_t has_progress,progress_bad;
 static ota_progress_state_t progress_state;
@@ -20,6 +23,7 @@ static __attribute__((noreturn)) void stop_test(void)
 {
     uint32_t result=c3_calls | (clear_calls<<4) | (iap_calls<<8)
         | (jump_calls<<12) | (diagnostic_calls<<16);
+    if(log_after_stop || (c3_calls && log_stop_calls!=1U)) result|=0x80000000U;
     __asm volatile("mov r0, %0\n bx %1" : : "r"(result), "r"(0x1001U) : "r0");
     while(1) { }
 }
@@ -44,6 +48,7 @@ void iap_upgrade_run(void) { iap_calls++; stop_test(); }
 uint32_t test_entry(uint32_t scenario)
 {
     c3_calls=clear_calls=iap_calls=jump_calls=diagnostic_calls=0U;
+    log_stop_calls=log_after_stop=0U;
     has_record=image_valid=clear_ok=1U;
     c3_result=0U;
     saved.state=OTA_TRANSACTION_STATE_VALID;

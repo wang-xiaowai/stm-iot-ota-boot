@@ -333,7 +333,7 @@
             <v6WtE>0</v6WtE>
             <v6Rtti>0</v6Rtti>
             <VariousControls>
-              <MiscControls></MiscControls>
+              <MiscControls>--no_multibyte_chars</MiscControls>
               <Define>USE_STDPERIPH_DRIVER</Define>
               <Undefine></Undefine>
               <IncludePath>.\Start;.\User;.\Library;.\Hardware</IncludePath>
@@ -684,6 +684,16 @@
               <FileName>iap_upgrade.h</FileName>
               <FileType>5</FileType>
               <FilePath>.\User\iap_upgrade.h</FilePath>
+            </File>
+            <File>
+              <FileName>boot_ota_log.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\User\boot_ota_log.c</FilePath>
+            </File>
+            <File>
+              <FileName>boot_ota_log.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\User\boot_ota_log.h</FilePath>
             </File>
             <File>
               <FileName>boot_diagnostics.c</FileName>

@@ -21,10 +21,11 @@ class BootC3UpgradeTests(boot_emulation.BootEmulationTestCase):
         cls.addClassCleanup(cls.temp.cleanup)
         directory = Path(cls.temp.name)
         objects = []
-        for name in ("User/ota_progress.c", "User/c3_upgrade.c", "tests/boot_c3_upgrade_harness.c"):
+        for name in ("User/ota_progress.c", "User/c3_upgrade.c", "User/boot_ota_log.c",
+                     "tests/boot_c3_upgrade_harness.c"):
             obj = directory / (Path(name).stem + ".o")
             subprocess.run([compiler, "--target=arm-arm-none-eabi", "-mcpu=cortex-m3",
-                            "-mthumb", "-O1", "-fno-builtin", "-DSTM32F10X_MD", "-c",
+                            "-mthumb", "-O1", "-fno-builtin", "-DSTM32F10X_MD", "-DUSE_STDPERIPH_DRIVER", "-c",
                             str(boot_emulation.ROOT / name), "-o", str(obj)]
                            + ["-I" + str(boot_emulation.ROOT / folder)
                               for folder in ("User", "Hardware", "Start", "Library")], check=True)
@@ -43,4 +44,9 @@ class BootC3UpgradeTests(boot_emulation.BootEmulationTestCase):
                  "损坏进度记录不擦写"]
         for scenario, name in enumerate(cases):
             with self.subTest(name=name):
+                self.assertEqual(self.execute(scenario), 0, "返回值为 C 断言失败的行号")
+
+    def test_log_output_and_timeout(self):
+        for scenario in (16, 17, 18):
+            with self.subTest(scenario=scenario):
                 self.assertEqual(self.execute(scenario), 0, "返回值为 C 断言失败的行号")
