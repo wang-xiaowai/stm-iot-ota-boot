@@ -116,7 +116,23 @@ uint8_t usart_polling_timeout_init(void)
 	SysTick->VAL=0U;
 	/* 故意不设置 TICKINT：只轮询 COUNTFLAG，不进入 SysTick_Handler。 */
 	SysTick->CTRL=SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_ENABLE_Msk;
+	/* Cortex-M3 的周期计数器独立于读取即清零的 COUNTFLAG。 */
+	CoreDebug->DEMCR|=CoreDebug_DEMCR_TRCENA_Msk;
+	*(volatile uint32_t *)0xE0001000UL|=1U;
 	return 1U;
+}
+
+uint32_t usart_timeout_start(void)
+{
+	return *(const volatile uint32_t *)0xE0001004UL;
+}
+
+uint32_t usart_timeout_elapsed_ms(uint32_t start_cycles)
+{
+	uint32_t cycles_per_ms=SystemCoreClock/1000U;
+	if(cycles_per_ms==0U)return 0xFFFFFFFFUL;
+	/* 先做无符号周期差，再换算毫秒；20秒预算小于72MHz下的一次回绕。 */
+	return (usart_timeout_start()-start_cycles)/cycles_per_ms;
 }
 
 uint8_t usart_receive_byte_timeout(usart_t* x_urt,uint8_t* data,uint32_t timeout_ms)

@@ -123,6 +123,13 @@ ota_transport_result_t ota_transport_get_info(usart_t *port,ota_transport_info_t
     if(bad_info) out->total_size=0U;
     return OTA_TRANSPORT_OK;
 }
+ota_transport_result_t ota_transport_get_info_ready(usart_t *port,ota_transport_info_t *out,
+    void (*report)(ota_transport_result_t))
+{
+    ota_transport_result_t result=ota_transport_get_info(port,out);
+    if(result!=OTA_TRANSPORT_OK && report!=0)report(result);
+    return result;
+}
 ota_transport_result_t ota_transport_read_block(usart_t *port,uint32_t id,uint32_t offset,
     uint16_t length,uint8_t *out)
 {

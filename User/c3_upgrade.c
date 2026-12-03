@@ -18,18 +18,17 @@ static uint8_t c3_verify_image(void *context,const ota_progress_image_t *image)
         && flash_read_le32(APP_HEADER_ADDR+OTA_IMAGE_PAYLOAD_CRC32_OFFSET)==image->payload_crc32;
 }
 
+static void c3_report_info_result(ota_transport_result_t result)
+{
+    if(result==OTA_TRANSPORT_BUSY)
+        boot_ota_log_event("ESP忙，等待旧AT命令结束",(uint32_t)result);
+    else
+        boot_ota_log_event("缓存查询失败，传输错误",(uint32_t)result);
+}
+
 static uint8_t c3_query_info_with_retry(ota_transport_info_t *info)
 {
-    uint8_t attempt;
-    ota_transport_result_t result;
-    for(attempt=0U;attempt<STMOTA_REQUEST_MAX_RETRY;attempt++)
-    {
-        result=ota_transport_get_info(&c3_transport_usart,info);
-        if(result==OTA_TRANSPORT_OK)
-            return 1U;
-        boot_ota_log_event("缓存查询失败，传输错误",(uint32_t)result);
-    }
-    return 0U;
+    return ota_transport_get_info_ready(&c3_transport_usart,info,c3_report_info_result)==OTA_TRANSPORT_OK;
 }
 
 static uint8_t c3_same_image(const ota_progress_image_t *image,const ota_transport_info_t *cache)

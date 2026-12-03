@@ -24,7 +24,8 @@ typedef enum
 	OTA_TRANSPORT_BAD_FORMAT,
 	OTA_TRANSPORT_MISMATCH,
 	OTA_TRANSPORT_BAD_CRC,
-	OTA_TRANSPORT_BAD_ARGUMENT
+	OTA_TRANSPORT_BAD_ARGUMENT,
+	OTA_TRANSPORT_BUSY
 }ota_transport_result_t;
 
 /*
@@ -36,6 +37,10 @@ uint8_t ota_transport_begin(usart_t *port);
 /* 发送 AT+STMOTAINFO?，并严格解析 C3 已缓存固件的摘要。 */
 ota_transport_result_t ota_transport_get_info(usart_t *port,
 	ota_transport_info_t *info);
+
+/* 总预算内完成 INFO 握手；BUSY 后先等旧命令终态，再重新发送 INFO。 */
+ota_transport_result_t ota_transport_get_info_ready(usart_t *port,
+	ota_transport_info_t *info,void (*report)(ota_transport_result_t));
 
 /*
  * 请求完整固件包中的一块。只有 id、offset、length、CRC 和结尾全部正确，

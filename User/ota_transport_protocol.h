@@ -21,6 +21,7 @@
 #define STMOTA_MAX_CHUNK_SIZE         256U
 #define STMOTA_REQUEST_MAX_RETRY      3U
 #define STMOTA_RESPONSE_TIMEOUT_MS    1000U
+#define STMOTA_INFO_TOTAL_TIMEOUT_MS 20000U
 
 /* CRC-16/CCITT-FALSE：不反射、无最终异或；CRC 只覆盖本次响应的二进制 payload。 */
 #define STMOTA_CRC16_POLY             0x1021U

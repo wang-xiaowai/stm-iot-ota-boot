@@ -46,6 +46,9 @@ void usart_send_string(usart_t* x_urt,const char* string);
  * 它不打开 SysTick 中断，因此不会额外打断 Flash 写入，也不会影响 App 的时基。
  */
 uint8_t usart_polling_timeout_init(void);
+/* 用独立周期计数计算握手总耗时，避免逐字节超时反复重新计时。 */
+uint32_t usart_timeout_start(void);
+uint32_t usart_timeout_elapsed_ms(uint32_t start_cycles);
 uint8_t usart_receive_byte_timeout(usart_t* x_urt,uint8_t* data,uint32_t timeout_ms);
 void usart_discard_received_bytes(usart_t* x_urt);
 
