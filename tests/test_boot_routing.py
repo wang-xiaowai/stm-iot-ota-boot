@@ -3,7 +3,7 @@ import boot_emulation
 
 
 class BootRoutingTests(boot_emulation.BootEmulationTestCase):
-    function_names = ("ota_transaction_is_unfinished", "boot_prepare_app", "main")
+    function_names = ("ota_transaction_is_unfinished", "boot_has_unfinished_upgrade", "boot_prepare_app", "main")
     function_sources = {"ota_transaction_is_unfinished": "User/ota_transaction.c"}
     harness_file = "boot_routing_harness.c"
 
@@ -21,6 +21,11 @@ class BootRoutingTests(boot_emulation.BootEmulationTestCase):
             ("无请求的 VALID 不能启动损坏 App", 9, 0x10100),
             ("有请求且 App 损坏仍可进入 IAP", 10, 0x10101),
             ("未完成事务恢复成功才启动", 11, 0x11011),
+            ("新进度 WRITING 自动恢复", 12, 0x10101),
+            ("新进度 VERIFYING 自动恢复", 13, 0x10101),
+            ("新进度 VALID 正常启动", 14, 0x11000),
+            ("新进度损坏留在救援", 15, 0x10101),
+            ("未提交页头不能当成空页", 16, 0x10101),
         ]
         for name, scenario, expected in cases:
             with self.subTest(name=name):

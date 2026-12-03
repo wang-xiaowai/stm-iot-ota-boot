@@ -1,6 +1,17 @@
 /* 执行实际主流程；跳 App 或进入 IAP 时停止仿真，并返回通道调用记录。 */
 #include "flash.h"
 #include "ota_transaction.h"
+#include "ota_progress_stm32.h"
+const ota_progress_flash_t ota_progress_stm32={0};
+static uint8_t has_progress,progress_bad;
+static ota_progress_state_t progress_state;
+ota_progress_result_t ota_progress_load(const ota_progress_flash_t *io,ota_progress_info_t *out)
+{
+    if(progress_bad) return OTA_PROGRESS_BAD_HEADER;
+    out->state=progress_state;
+    return has_progress?OTA_PROGRESS_OK:OTA_PROGRESS_EMPTY;
+}
+uint32_t flash_read_le32(uint32_t address) { return *(const volatile uint32_t *)address; }
 static ota_transaction_info_t saved;
 static uint8_t has_record, image_valid, c3_result, clear_ok;
 static uint32_t c3_calls, clear_calls, iap_calls, jump_calls, diagnostic_calls;
@@ -36,6 +47,9 @@ uint32_t test_entry(uint32_t scenario)
     has_record=image_valid=clear_ok=1U;
     c3_result=0U;
     saved.state=OTA_TRANSACTION_STATE_VALID;
+    has_progress=progress_bad=0U;progress_state=OTA_PROGRESS_WRITING;
+    for(uint32_t address=OTA_TRANSACTION_ADDR;address<OTA_TRANSACTION_ADDR_END;address+=4U)
+        *(volatile uint32_t *)address=0xFFFFFFFFUL;
     *(volatile uint32_t *)OTA_REQUEST_ADDR=OTA_FLAG_MAGIC;
     switch(scenario)
     {
@@ -50,7 +64,17 @@ uint32_t test_entry(uint32_t scenario)
         case 9: image_valid=0U; *(volatile uint32_t *)OTA_REQUEST_ADDR=0xFFFFFFFFU; break;
         case 10: image_valid=0U; break;
         case 11: saved.state=OTA_TRANSACTION_STATE_WRITING; c3_result=1U; *(volatile uint32_t *)OTA_REQUEST_ADDR=0xFFFFFFFFU; break;
+        case 12: has_progress=1U; break;
+        case 13: has_progress=1U; progress_state=OTA_PROGRESS_VERIFYING; break;
+        case 14: has_progress=1U; progress_state=OTA_PROGRESS_VALID; break;
+        case 15: has_progress=1U; progress_bad=1U; break;
+        case 16: has_record=0U; *(volatile uint32_t *)OTA_TRANSACTION_ADDR=0xFFFF5052U; break;
     }
+    if(has_progress) {
+        *(volatile uint32_t *)OTA_TRANSACTION_ADDR=OTA_PROGRESS_MAGIC;
+        *(volatile uint32_t *)OTA_REQUEST_ADDR=0xFFFFFFFFU;
+    }
+    if(scenario==16U) *(volatile uint32_t *)OTA_REQUEST_ADDR=0xFFFFFFFFU;
     main();
     return 0xFFFFFFFFU;
 }

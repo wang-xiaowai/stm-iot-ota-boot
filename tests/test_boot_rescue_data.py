@@ -47,6 +47,7 @@ class BootRescueDataTests(boot_emulation.BootEmulationTestCase):
             ("START 事务建立失败", 24, 1, 1, 1),
             ("START 成功后统一提交会话", 25, 3, 0, 2),
             ("拒绝 START 后继续旧会话", 26, 3, 1, 2),
+            ("C3 未完成时 IAP 同版本可接管", 27, 3, 0, 2),
         ]
         for name, scenario, ack, nack, writes in cases:
             with self.subTest(name=name):

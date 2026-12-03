@@ -736,6 +736,26 @@
               <FilePath>.\User\ota_transport.h</FilePath>
             </File>
             <File>
+              <FileName>ota_progress.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\User\ota_progress.c</FilePath>
+            </File>
+            <File>
+              <FileName>ota_progress.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\User\ota_progress.h</FilePath>
+            </File>
+            <File>
+              <FileName>ota_progress_stm32.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\User\ota_progress_stm32.c</FilePath>
+            </File>
+            <File>
+              <FileName>ota_progress_stm32.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>.\User\ota_progress_stm32.h</FilePath>
+            </File>
+            <File>
               <FileName>ota_transaction.c</FileName>
               <FileType>1</FileType>
               <FilePath>.\User\ota_transaction.c</FilePath>

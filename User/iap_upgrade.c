@@ -3,6 +3,7 @@
 #include "flash.h"
 #include "usart.h"
 #include "ota_transaction.h"
+#include "ota_progress_stm32.h"
 
 /*
  * 下面 3 个变量只在一次升级过程中使用：
@@ -167,6 +168,7 @@ static void iap_upgrade_process_frame(void)
 					uint32_t fw_magic;
 					uint32_t fw_version;
 					ota_transaction_info_t rescue_transaction;
+					ota_progress_info_t c3_progress;
 					uint8_t rescue_is_recovery;
 					fw_magic=flash_read_le32(APP_HEADER_ADDR);
 					fw_version=(fw_magic==FW_MAGIC)
@@ -191,6 +193,10 @@ static void iap_upgrade_process_frame(void)
 					}
 					rescue_is_recovery=ota_transaction_load_latest(&rescue_transaction)
 						&& ota_transaction_is_unfinished(&rescue_transaction);
+					/* 只读取 C3 危险状态；接受 START 后由 IAP 独占并重建事务页。 */
+					if(ota_progress_load(&ota_progress_stm32,&c3_progress)==OTA_PROGRESS_OK
+						&& c3_progress.state!=OTA_PROGRESS_VALID)
+						rescue_is_recovery=1U;
 					/*
 					 * 正常情况下只允许版本号变大。若上次升级中途断电，则必须允许电脑
 					 * 重新发送同版本，否则新包头已经写入后会把唯一的救援通路堵死。

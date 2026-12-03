@@ -24,7 +24,9 @@ Boot 与 App 为两个独立的 Keil 工程。Boot 工程文件为 [project.uvpr
 | [c3_upgrade.c](User/c3_upgrade.c) | 只查询、拉取和校验 ESP 固件，返回结果，不清请求、不跳 App |
 | [iap_upgrade.c](User/iap_upgrade.c) | 独立等待 PC 的 START/DATA/END，持有本地会话并完成收尾 |
 | [boot_image.c](User/boot_image.c) | 共用镜像校验和跳转 |
-| [ota_transaction.c](User/ota_transaction.c) | 共用事务记录，不决定升级通道 |
+| [ota_progress.c](User/ota_progress.c) | C3 页完成日志、恢复进度与最终 VALID |
+| [ota_progress_stm32.c](User/ota_progress_stm32.c) | 进度模块的 STM32 Flash 适配 |
+| [ota_transaction.c](User/ota_transaction.c) | IAP 事务和旧格式迁移识别，不决定升级通道 |
 | [boot_diagnostics.c](User/boot_diagnostics.c) | 诊断模式和断电停点，开关位于对应头文件 |
 
 C3 无缓存或失败时，保留请求并进入 IAP，不根据历史 VALID 自动返回旧 App。两个升级模块互不调用，仅共用镜像校验、Flash 和事务能力。
@@ -34,14 +36,17 @@ C3 无缓存或失败时，保留请求并进入 IAP，不根据历史 VALID 自
 - 校验固件包头、目标型号、长度、包头 CRC32 和 payload CRC32。
 - 跳转前检查 MSP 范围与对齐、复位入口范围及 Thumb 位。
 - 从 ESP 按偏移拉取固件，支持块级 CRC16 校验与有限重试。
-- 采用 `WRITING → VERIFYING → VALID` 事务记录；记录 CRC 与最后写入的 commit 标记用于识别撕裂写。
-- 先提交 WRITING，再擦写 App；从 ESP 拉取时，固件首页最后写入。
+- C3 使用 32 字节事务页头和 16 字节页面日志，状态由进度推导；页头、记录 CRC 与最后写入的 commit 标记用于识别中断写入。
+- 先提交事务页头，再擦写 App；从 ESP 拉取时，按第 1 页至末页、最后第 0 页写入，每页回读校验后记录进度。
+- C3 重启后核对缓存身份及已完成页 CRC，从下一页继续；未提交页整页重新擦写，已提交页不重复下载。
 - 未完成事务只从版本、总长和 payload CRC 一致的缓存恢复；VERIFYING 阶段的完整镜像可直接完成校验提交。
 - C3 返回成功后由主流程清请求并跳 App；无缓存或失败则进入 IAP。已完成事务的快速确认也必须具有可查询、完全匹配的 ESP 缓存。
 - PC 本地救援采用 AA55 帧、停等 ACK/NACK、序号及整包 CRC32。
 - 本地救援上一块合法重发只补 ACK，不重复写 Flash；最后一块写满后仍支持重发，序号、长度与已写内容必须一致。
 - START 使用临时参数检查请求，仅在 WRITING 事务建立成功后切换 RAM 会话，拒绝请求时保留原接收进度。
 - END 核对实际包头与 START 声明一致，并按 WRITING、VERIFYING、VALID 继续处理重试；VALID 收尾仍重新校验镜像。
+
+C3 和 IAP 共用一页事务区，但按格式识别并轮流独占。IAP 保留原有顺序传输及事务格式，不提供断点续传；成功接受 START 后擦除 C3 进度并建立 IAP 事务。旧 C3 未完成事务摘要匹配时可以迁移，但没有页面日志，只能整包重来。详细接入验证见 [2026-12-03 报告](docs/test-reports/2026-12-03-progress-integration-report.md)。
 
 ## Flash 布局
 

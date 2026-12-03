@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "ota_image.h"
 
-/* 待审查模块：将来替换旧事务格式，不能与 ota_transaction 同时操作此页。 */
+/* C3 使用本格式；IAP START 接管时会擦页重建旧格式，两者不能同时写此页。 */
 #define OTA_PROGRESS_ADDR          0x08003800UL
 #define OTA_PROGRESS_SIZE          1024U
 #define OTA_PROGRESS_APP_ADDR      0x08004000UL

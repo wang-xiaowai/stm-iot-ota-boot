@@ -2,6 +2,14 @@
 #include "flash.h"
 #include "ota_transaction.h"
 #include "usart.h"
+#include "ota_progress_stm32.h"
+const ota_progress_flash_t ota_progress_stm32={0};
+static uint8_t c3_incomplete;
+ota_progress_result_t ota_progress_load(const ota_progress_flash_t *io,ota_progress_info_t *out)
+{
+    out->state=OTA_PROGRESS_WRITING;
+    return c3_incomplete?OTA_PROGRESS_OK:OTA_PROGRESS_EMPTY;
+}
 
 volatile uint8_t rxbuf[RX_BUF_SIZE];
 volatile data_format_t usart_data;
@@ -109,6 +117,7 @@ uint32_t test_entry(uint32_t scenario)
     uint16_t index;
     ack_calls=nack_calls=write_calls=jump_calls=state_error=0U;
     fail_next_write=0U;
+    c3_incomplete=0U;
     transaction_start_ok=1U;
     has_end_transaction=0U;
     check_session_during_transaction=0U;
@@ -230,6 +239,12 @@ uint32_t test_entry(uint32_t scenario)
             if(total_len!=264U || transaction_start_calls!=0U || flash_begin_calls!=0U)
                 state_error=1U;
             break;
+        case 27: /* C3 第 0 页已写入新版本但未 VALID，IAP 同版本仍可接管。 */
+            c3_incomplete=1U;installed_magic=FW_MAGIC;installed_version=12U;
+            send_start(512U,12U,8U);
+            if(total_len!=512U || last_written_block_length!=0U || transaction_start_calls!=1U)
+                state_error=1U;
+            send_data(0U,256U,0x80U);expect_progress(256U,1U);break;
     }
     if(scenario>=19U && scenario<=24U)
     {
