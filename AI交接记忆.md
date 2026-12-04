@@ -112,3 +112,14 @@ CR1=`0x202C`。
 - Boot 的 `c3_transport_usart` 已切为 USART2/PA2/PA3/115200，并有限跳过 ESP-AT 的命令回显、空行、`busy p...`；STMOTA 业务格式及 CRC 校验保持严格。
 - 缓存版本提升至 11后完成真机升级：总包 41,528 字节，payload CRC32=`0x511144CC`；事务状态完整经历 WRITING、VERIFYING、VALID，请求页清空，App 包头版本为 11。
 - J-Link 现场确认 VTOR=`0x08004100`、PC=`0x08009DFA`，已进入 App。临时诊断变量随后移除；最终 Boot Code=8342、RO-data=278、RW-data=100、ZI-data=2660，0 error、0 warning，并已烧录 Verify 成功。
+
+## 版本 12 最终验收与后续方向（2026-09-17）
+
+- 用户已确认版本 12 升级后屏幕和 App 业务正常，PC→ESP→STM32 的完整本地 OTA 链路正式验收完成。
+- USART1/PA10 在CH340断电时捕获的 `41 00 00...` 是浮空、钳位或串扰导致的伪数据，不是ESP响应。正式ESP链路固定为USART2：PA2/TX→IO6/RX，PA3/RX←IO7/TX。
+- 版本11升级后曾卡在App的 `watch_dog_init()`；现场为IPSR=0、CFSR/HFSR=0、IWDG SR=0x03，PC停在PVU/RVU同步等待循环。根因是Boot直接跳转后LSI不一定启动，而旧代码无限等待IWDG同步。
+- 版本12修复为先启用并等待LSI，再配置IWDG；LSI和同步等待都有上限，避免永久卡死，并在启动看门狗前重装计数器。
+- 版本12 payload 41,400字节，完整包41,656字节，payload CRC32=`0x098AE135`。ESP上传、COMMIT、INFO、全包读回通过；STM32事务完整经历WRITING、VERIFYING、VALID。
+- 最终现场：App包头版本12，VTOR=`0x08004100`，PC位于`scheduler_run()`，无Cortex-M异常，请求页为`0xFFFFFFFF`，OTA按键处于释放状态。用户确认实际显示正常。
+- 下一阶段不再修改Boot主体，重点转向真正云端下发：生成可托管的完整固件包，在ESP增加HTTPS下载到stmota缓存的入口，App收到OneNET命令后等待ESP下载和INFO确认，再写请求并复位。
+- 云端开发前补齐断电/异常矩阵：ESP下载中断电、WRITING/VERIFYING断电、无缓存、串口断线、同版本、低版本和连续升级。

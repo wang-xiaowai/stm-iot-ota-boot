@@ -29,7 +29,7 @@ from tools.package_stm32_firmware import (
 PORT     = "COM4"                                   # 串口号，设备管理器看 CH340
 BAUD     = 115200
 BIN_PATH = r"D:\jieli_project\bootloader_ac6_test\Objects\app_payload.bin"
-VERSION  = 13                                        # 每次发布前由用户手动加 1
+VERSION  = 19                                        # 每次发布前由用户手动加 1
 CHUNK    = 256                                      # 块大小，和 boot 端一致
 # ================================================
 
@@ -203,6 +203,7 @@ def main():
     # 5) END 帧（携带整包 CRC32，4 字节小端）
     print("② 发送 END (CRC32) ...")
     for attempt in range(MAX_RETRY + 1):
+        ser.reset_input_buffer()
         send_frame(ser, CMD_END, crc.to_bytes(4, "little"))
         a = wait_ack(ser)
         if a == ACK:
